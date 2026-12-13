@@ -1,0 +1,66 @@
+{
+  "name": "vesyra",
+  "version": "1.0.0",
+  "description": "The frugal, secure control plane for coding agents. Drive Claude Code, Codex, local and in-browser models and any ACP agent from desktop or phone, with live token metering, prompt slimming, auto-switching, a memory cache and phone approvals.",
+  "type": "module",
+  "bin": {
+    "vesyra": "dist/cli.js"
+  },
+  "main": "dist/index.js",
+  "files": [
+    "dist",
+    "web",
+    "assets",
+    "README.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.10"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "npm run build && node dist/cli.js start",
+    "test": "npm run build && node --test test/unit.test.js test/e2e.test.js test/router-local.test.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepublishOnly": "npm test"
+  },
+  "keywords": [
+    "claude-code",
+    "codex",
+    "acp",
+    "agent",
+    "coding-agent",
+    "token-counter",
+    "prompt-caching",
+    "remote",
+    "approvals",
+    "security",
+    "webgpu",
+    "ollama",
+    "local-llm"
+  ],
+  "author": "Athul Iyju Jacob (https://github.com/aijacob)",
+  "license": "MIT",
+  "homepage": "https://github.com/aijacob/vesyra#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aijacob/vesyra.git"
+  },
+  "bugs": {
+    "url": "https://github.com/aijacob/vesyra/issues"
+  },
+  "dependencies": {
+    "@mlc-ai/web-llm": "^0.2.89",
+    "js-tiktoken": "^1.0.21",
+    "qrcode": "^1.5.4",
+    "selfsigned": "^5.5.0",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/qrcode": "^1.5.6",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.0.2"
+  }
+}

@@ -37,6 +37,13 @@ export interface Config {
     /** Never let any client pick "full access" modes unless this is true. */
     allowFullAccess: boolean;
     maxFailedPairsPerIp: number;
+    /** Minimum password length for accounts. */
+    passwordMinLength: number;
+    /** Failed sign-ins allowed per IP, and per username, in 15 minutes. */
+    maxFailedLoginsPerIp: number;
+    maxFailedLoginsPerUser: number;
+    /** Days an invite code stays valid. */
+    inviteDays: number;
   };
   tokens: {
     dailyBudgetUsd: number | null;
@@ -73,6 +80,7 @@ export const paths = {
   home: () => vesyraHome(),
   config: () => join(vesyraHome(), "config.json"),
   devices: () => join(vesyraHome(), "devices.json"),
+  users: () => join(vesyraHome(), "users.json"),
   threads: () => join(vesyraHome(), "threads"),
   cache: () => join(vesyraHome(), "cache"),
   memory: () => join(vesyraHome(), "memory"),
@@ -97,6 +105,10 @@ export function defaultConfig(): Config {
       redactSecrets: true,
       allowFullAccess: false,
       maxFailedPairsPerIp: 5,
+      passwordMinLength: 12,
+      maxFailedLoginsPerIp: 10,
+      maxFailedLoginsPerUser: 8,
+      inviteDays: 7,
     },
     tokens: {
       dailyBudgetUsd: null,
@@ -142,6 +154,8 @@ export function validateConfig(c: Config): string[] {
   if (!["off", "safe", "aggressive"].includes(c.tokens.slim)) errs.push("tokens.slim must be off|safe|aggressive");
   if (!["off", "concise", "minimal"].includes(c.tokens.terse)) errs.push("tokens.terse must be off|concise|minimal");
   if (c.tokens.warnAt <= 0 || c.tokens.warnAt > 1) errs.push("tokens.warnAt must be in (0,1]");
+  if (!Number.isInteger(c.security.passwordMinLength) || c.security.passwordMinLength < 8 || c.security.passwordMinLength > 128) errs.push("security.passwordMinLength must be 8-128");
+  if (!(c.security.inviteDays > 0 && c.security.inviteDays <= 90)) errs.push("security.inviteDays must be 1-90");
   if (c.security.approvalTimeoutSeconds < 10) errs.push("security.approvalTimeoutSeconds must be >= 10");
   const lc = c.providers.local;
   if (lc.baseUrl !== null && !/^https?:\/\/[^\s]+$/.test(lc.baseUrl)) errs.push("providers.local.baseUrl must be an http(s) URL or null");

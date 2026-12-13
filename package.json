@@ -21,7 +21,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "dev": "npm run build && node dist/cli.js start",
-    "test": "npm run build && node --test test/unit.test.js test/e2e.test.js test/router-local.test.js",
+    "test": "npm run build && node --test test/unit.test.js test/e2e.test.js test/router-local.test.js test/accounts.test.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "prepublishOnly": "npm test"
   },

@@ -22,6 +22,8 @@ export interface Device {
   createdAt: number;
   lastSeenAt: number;
   userAgent?: string;
+  /** Set when the session came from an account sign-in rather than a pairing code. */
+  userId?: string;
 }
 
 interface Pairing {
@@ -29,6 +31,7 @@ interface Pairing {
   scope: Scope;
   expiresAt: number;
   label: string;
+  userId?: string;
 }
 
 export const SCOPES: Scope[] = ["full", "approve", "read"];
@@ -50,11 +53,11 @@ export class DeviceStore {
     return this.devices.map(({ tokenHash: _t, ...rest }) => rest);
   }
 
-  createPairing(scope: Scope = "full", label = "device"): { code: string; expiresAt: number } {
+  createPairing(scope: Scope = "full", label = "device", userId?: string): { code: string; expiresAt: number } {
     const code = randomCode(10);
     const expiresAt = Date.now() + this.opts.codeTtlMinutes * 60_000;
     this.pairings = this.pairings.filter((p) => p.expiresAt > Date.now());
-    this.pairings.push({ codeHash: sha256(code), scope, expiresAt, label });
+    this.pairings.push({ codeHash: sha256(code), scope, expiresAt, label, userId });
     return { code, expiresAt };
   }
 
@@ -82,11 +85,47 @@ export class DeviceStore {
       createdAt: now,
       lastSeenAt: now,
       userAgent: userAgent?.slice(0, 200),
+      userId: pairing.userId,
     };
     this.devices.push(device);
     this.failByIp.reset(ip);
     this.save();
     return { device, token };
+  }
+
+  /** A signed-in session for an account. Returns the raw token once. */
+  createSession(userId: string, name: string, scope: Scope, userAgent?: string): { device: Device; token: string } {
+    const token = randomBytes(32).toString("base64url");
+    const now = Date.now();
+    const device: Device = {
+      id: randomId(8),
+      name: name.replace(/[^\p{L}\p{N} ._\-()']/gu, "").slice(0, 48) || "browser",
+      scope,
+      tokenHash: sha256(token),
+      createdAt: now,
+      lastSeenAt: now,
+      userAgent: userAgent?.slice(0, 200),
+      userId,
+    };
+    this.devices.push(device);
+    this.save();
+    return { device, token };
+  }
+
+  /** Revoke every session of an account, optionally keeping one. Returns the revoked ids. */
+  revokeUser(userId: string, keepId?: string): string[] {
+    const gone = this.devices.filter((d) => d.userId === userId && d.id !== keepId).map((d) => d.id);
+    if (gone.length) {
+      this.devices = this.devices.filter((d) => !gone.includes(d.id));
+      this.save();
+    }
+    return gone;
+  }
+
+  setUserScope(userId: string, scope: Scope): void {
+    let changed = false;
+    for (const d of this.devices) if (d.userId === userId && d.scope !== scope) { d.scope = scope; changed = true; }
+    if (changed) this.save();
   }
 
   authenticate(token: string | undefined): Device | null {

@@ -1,6 +1,6 @@
 // App-shell cache only. API traffic and the WebSocket are never cached.
-const CACHE = "vesyra-shell-v2";
-const SHELL = ["./", "index.html", "styles.css", "app.js", "icon.svg", "wordmark.svg", "manifest.webmanifest"];
+const CACHE = "vesyra-shell-v3";
+const SHELL = ["./", "index.html", "styles.css", "fonts/fonts.css", "app.js", "icon.svg", "favicon.svg", "wordmark.svg", "manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

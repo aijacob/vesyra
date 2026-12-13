@@ -10,6 +10,7 @@ import QRCode from "qrcode";
 import { paths, type Config, isLoopback } from "../config.js";
 import { AuditLog } from "../security/audit.js";
 import { DeviceStore, can, SCOPES, type Device, type Scope } from "../security/auth.js";
+import { AccountStore, canManagePeople, scopeFor, toPublic, ROLES, type Role, type User } from "../security/accounts.js";
 import { RateLimiter } from "../security/ratelimit.js";
 import { lanAddresses, loadTls } from "../security/tls.js";
 import { Ledger } from "../tokens/ledger.js";
@@ -35,6 +36,7 @@ const MIME: Record<string, string> = {
   ".json": "application/json",
   ".ico": "image/x-icon",
   ".woff2": "font/woff2",
+  ".webp": "image/webp",
 };
 
 export interface RunningServer {
@@ -42,6 +44,8 @@ export interface RunningServer {
   urls: { local: string; lan: string[] };
   pairUrl(code: string, lan?: boolean): string;
   createPairing(scope: Scope, label: string): { code: string; expiresAt: number };
+  /** One-time code for creating the owner account, or null once an owner exists. */
+  setupCode: string | null;
   port: number;
 }
 
@@ -57,6 +61,8 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
   const cfgRef = () => cfg;
   const audit = new AuditLog(paths.audit());
   const devices = new DeviceStore({ idleDays: cfg.security.deviceIdleDays, codeTtlMinutes: cfg.security.pairingCodeTtlMinutes, maxFailsPerIp: cfg.security.maxFailedPairsPerIp });
+  const accounts = new AccountStore({ passwordMinLength: cfg.security.passwordMinLength, maxFailsPerIp: cfg.security.maxFailedLoginsPerIp, maxFailsPerUser: cfg.security.maxFailedLoginsPerUser, inviteDays: cfg.security.inviteDays });
+  let setupCode = accounts.newSetupCode();
   const ledger = new Ledger(paths.usage(), cfgRef);
   const hub = new BrowserHub();
   const providers = new ProviderRegistry(cfgRef, hub);
@@ -193,6 +199,41 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
     `${cookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${tlsOn ? "; Secure" : ""}`;
 
   const pairLimiter = new RateLimiter(20, 60_000);
+  const authLimiter = new RateLimiter(60, 60_000);
+
+  /** A session is valid only while its account still exists. */
+  function authDevice(token: string | undefined): Device | null {
+    const d = devices.authenticate(token);
+    if (!d) return null;
+    if (d.userId && !accounts.get(d.userId)) {
+      devices.revoke(d.id);
+      return null;
+    }
+    return d;
+  }
+  const userOf = (d: Device): User | undefined => (d.userId ? accounts.get(d.userId) : undefined);
+  const meOf = (d: Device) => {
+    const u = userOf(d);
+    return { device: { id: d.id, name: d.name, scope: d.scope }, user: u ? toPublic(u) : null, prefs: u?.prefs ?? null, manager: isManager(d) };
+  };
+  /** Owners and admins manage people and devices. A full-access device paired from the terminal counts as the machine owner. */
+  function isManager(d: Device): boolean {
+    const u = userOf(d);
+    return u ? canManagePeople(u.role) : !d.userId && d.scope === "full";
+  }
+
+  function sessionName(ua: string | undefined): string {
+    const s = String(ua ?? "");
+    const browser = /Edg\//.test(s) ? "Edge" : /OPR\//.test(s) ? "Opera" : /Firefox\//.test(s) ? "Firefox" : /Chrome\//.test(s) ? "Chrome" : /Safari\//.test(s) ? "Safari" : "Browser";
+    const os = /iPhone|iPad/.test(s) ? "iOS" : /Android/.test(s) ? "Android" : /Windows/.test(s) ? "Windows" : /Mac OS X/.test(s) ? "macOS" : /Linux/.test(s) ? "Linux" : "";
+    return os ? `${browser} on ${os}` : browser;
+  }
+
+  function startSession(res: ServerResponse, req: IncomingMessage, user: User, event: string): void {
+    const { device, token } = devices.createSession(user.id, sessionName(req.headers["user-agent"]), scopeFor(user.role), req.headers["user-agent"]);
+    audit.record(event, user.username, { deviceId: device.id, ip: clientIp(req) });
+    json(res, 200, meOf(device), { "Set-Cookie": cookieFor(token, cfg.security.deviceIdleDays * 86400) });
+  }
 
   // ------------------------------------------------------------ http
 
@@ -226,12 +267,51 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
         }
 
         if (p === "/api/me") {
-          const d = devices.authenticate(cookies(req)[cookieName]);
-          return d ? json(res, 200, { device: { id: d.id, name: d.name, scope: d.scope } }) : json(res, 401, { error: "Not paired." });
+          const d = authDevice(cookies(req)[cookieName]);
+          return d ? json(res, 200, meOf(d)) : json(res, 401, { error: "Not signed in." });
+        }
+
+        if (p === "/api/auth/status") {
+          return json(res, 200, { hasOwner: accounts.hasOwner(), minLength: accounts.minLength, tls: tlsOn, loopback: isLoopback(cfg.host), version: VERSION });
+        }
+
+        if (p.startsWith("/api/auth/") && req.method === "POST") {
+          if (!authLimiter.take(clientIp(req))) return json(res, 429, { error: "Slow down and try again in a minute." });
+          const body = await readBody(req, 8 * 1024);
+          const sv = (k: string, max = 300) => String(body[k] ?? "").slice(0, max);
+          if (p === "/api/auth/login") {
+            const r = await accounts.login({ username: sv("username", 64), password: sv("password"), totp: sv("totp", 20) }, clientIp(req));
+            if (!r.ok) {
+              if (!r.needTotp || sv("totp")) audit.record("login.fail", clientIp(req), { username: sv("username", 64).toLowerCase() });
+              return json(res, r.status, { error: r.error, needTotp: !!r.needTotp });
+            }
+            return startSession(res, req, r.user, "login.ok");
+          }
+          if (p === "/api/auth/signup") {
+            const r = await accounts.signup({ username: sv("username", 64), displayName: sv("displayName", 64), password: sv("password"), code: sv("code", 40) }, clientIp(req));
+            if (!r.ok) {
+              audit.record("signup.fail", clientIp(req), { username: sv("username", 64).toLowerCase() });
+              return json(res, r.status, { error: r.error });
+            }
+            if (r.user.role === "owner") setupCode = null;
+            audit.record("account.create", r.user.username, { role: r.user.role });
+            return startSession(res, req, r.user, "login.ok");
+          }
+          if (p === "/api/auth/reset") {
+            const r = await accounts.redeemReset({ username: sv("username", 64), code: sv("code", 40), password: sv("password") }, clientIp(req));
+            if (!r.ok) {
+              audit.record("reset.fail", clientIp(req), {});
+              return json(res, r.status, { error: r.error });
+            }
+            for (const id of devices.revokeUser(r.user.id)) dropDevice(id);
+            audit.record("account.reset", r.user.username, {});
+            return startSession(res, req, r.user, "login.ok");
+          }
+          return json(res, 404, { error: "Not found." });
         }
 
         if (p === "/api/logout" && req.method === "POST") {
-          const d = devices.authenticate(cookies(req)[cookieName]);
+          const d = authDevice(cookies(req)[cookieName]);
           if (d) {
             devices.revoke(d.id);
             audit.record("device.logout", d.name, { deviceId: d.id });
@@ -265,7 +345,33 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
             }
             return json(res, ok ? 200 : 404, { ok });
           }
-          if (p === "/api/admin/status") return json(res, 200, { devices: devices.list().length, threads: threads.list().length, approvals: threads.approvals().length });
+          if (p === "/api/admin/status") return json(res, 200, { devices: devices.list().length, threads: threads.list().length, approvals: threads.approvals().length, accounts: accounts.count(), hasOwner: accounts.hasOwner() });
+          if (p === "/api/admin/setup-code") {
+            setupCode = accounts.newSetupCode();
+            if (!setupCode) return json(res, 409, { error: "The owner account already exists. Use `vesyra invite` for more people." });
+            audit.record("setup.code", "cli", {});
+            return json(res, 200, { code: setupCode, local: `${localUrl()}/#setup=${setupCode}` });
+          }
+          if (p === "/api/admin/invite") {
+            const role = String(body.role ?? "member") as Role;
+            const inv = accounts.createInvite("cli", role, String(body.label ?? role), Number(body.days) || undefined);
+            audit.record("invite.create", "cli", { role, inviteId: inv.id });
+            return json(res, 200, { ...inv, local: `${localUrl()}/#invite=${inv.code}`, lan: lanUrls().map((u) => `${u}/#invite=${inv.code}`) });
+          }
+          if (p === "/api/admin/users") return json(res, 200, { users: accounts.list(), invites: accounts.invites() });
+          if (p === "/api/admin/reset") {
+            const r = accounts.createReset(String(body.username ?? ""));
+            audit.record("reset.code", "cli", { username: String(body.username ?? "").toLowerCase() });
+            return json(res, 200, { ...r, local: `${localUrl()}/#reset=${r.code}` });
+          }
+          if (p === "/api/admin/remove-user") {
+            const target = accounts.list().find((u) => u.username === String(body.username ?? "").toLowerCase());
+            if (!target) return json(res, 404, { error: "No account with that username." });
+            accounts.remove("cli", target.id);
+            for (const id of devices.revokeUser(target.id)) dropDevice(id);
+            audit.record("account.remove", "cli", { username: target.username });
+            return json(res, 200, { ok: true });
+          }
         }
         return json(res, 404, { error: "Not found." });
       } catch (e) {
@@ -323,7 +429,7 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
   async function hello(c: Conn): Promise<void> {
     send(c, {
       t: "hello",
-      device: { id: c.device.id, name: c.device.name, scope: c.device.scope },
+      ...meOf(c.device),
       providers: await providers.list(),
       threads: threads.list(),
       approvals: can(c.device, "approve") ? threads.approvals() : [],
@@ -445,7 +551,15 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
     const need = (action: "read" | "approve" | "write") => {
       if (!can(c.device, action)) throw new Error(action === "approve" ? "This device can only view." : "This device is limited to approvals. Pair with full access to do that.");
     };
-    const actor = `${c.device.name} (${c.device.id})`;
+    const user = userOf(c.device);
+    const actor = user ? `${user.username} on ${c.device.name} (${c.device.id})` : `${c.device.name} (${c.device.id})`;
+    const needManager = () => {
+      if (!isManager(c.device)) throw new Error("Only the owner or an admin can do that.");
+    };
+    const needUser = (): User => {
+      if (!user) throw new Error("This device was paired without an account. Sign in to manage an account.");
+      return user;
+    };
     const threadId = str(m.threadId, 40);
 
     try {
@@ -531,11 +645,21 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
             .map((d) => d.name).sort((a, b) => a.localeCompare(b)).slice(0, 300);
           return void ok({ path: base, parent: dirname(base) !== base ? dirname(base) : null, dirs, isGit: existsSync(join(base, ".git")) });
         }
-        case "devices.list": need("write"); return void ok(devices.list());
+        case "devices.list": {
+          need("write");
+          const names = new Map(accounts.list().map((u) => [u.id, u.username] as const));
+          const all = devices.list().map((d) => ({ ...d, account: d.userId ? names.get(d.userId) ?? null : null, current: d.id === c.device.id }));
+          return void ok(isManager(c.device) ? all : all.filter((d) => d.userId && d.userId === user?.id));
+        }
         case "devices.pair": {
           need("write");
-          const scope = SCOPES.includes(m.scope as Scope) ? (m.scope as Scope) : "approve";
-          const pairing = devices.createPairing(scope, str(m.label, 48) || "phone");
+          let scope = SCOPES.includes(m.scope as Scope) ? (m.scope as Scope) : "approve";
+          // A device paired by an account belongs to that account and never gets more access than it has.
+          if (user) {
+            const rank = { read: 0, approve: 1, full: 2 } as const;
+            if (rank[scope] > rank[c.device.scope]) scope = c.device.scope;
+          } else needManager();
+          const pairing = devices.createPairing(scope, str(m.label, 48) || "phone", user?.id);
           const urls = lanUrls().map((u) => `${u}/#pair=${pairing.code}`);
           const target = urls[0] ?? pairUrl(pairing.code, false);
           const qr = await QRCode.toString(target, { type: "svg", margin: 1, errorCorrectionLevel: "M" });
@@ -545,6 +669,8 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
         case "devices.revoke": {
           need("write");
           const id = String(m.id ?? "");
+          const target = devices.list().find((d) => d.id === id);
+          if (!isManager(c.device) && !(target && user && target.userId === user.id)) throw new Error("You can only sign out your own devices.");
           const done = devices.revoke(id);
           if (done) {
             audit.record("device.revoke", actor, { deviceId: id });
@@ -554,7 +680,10 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
         }
         case "devices.scope": {
           need("write");
+          needManager();
           if (!SCOPES.includes(m.scope as Scope)) throw new Error("Bad scope.");
+          const tgt = devices.list().find((d) => d.id === String(m.id ?? ""));
+          if (tgt?.userId) throw new Error("This device belongs to an account. Change the account's role instead.");
           if (String(m.id) === c.device.id && m.scope !== "full") throw new Error("You can't lower your own access from this device.");
           const done = devices.setScope(String(m.id ?? ""), m.scope as Scope);
           audit.record("device.scope", actor, { deviceId: m.id, scope: m.scope });
@@ -585,7 +714,89 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
           return void ok({ ...d, rank: MODEL_RANK.slice(0, 8) });
         }
         case "cache.clear": need("write"); audit.record("cache.clear", actor, {}); return void ok({ removed: threads.cache.clear() });
-        case "audit.tail": need("write"); return void ok(audit.tail(Math.min(200, Number(m.n) || 50)));
+        case "audit.tail": need("write"); needManager(); return void ok(audit.tail(Math.min(200, Number(m.n) || 50)));
+
+        // ---------------------------------------------------------- account (self)
+        case "account.get": {
+          const u = needUser();
+          return void ok({ user: toPublic(u), prefs: u.prefs, minLength: accounts.minLength });
+        }
+        case "account.profile": {
+          const u = needUser();
+          const pub = accounts.updateProfile(u.id, str(m.displayName, 64) ?? "");
+          audit.record("account.profile", actor, {});
+          return void ok(pub);
+        }
+        case "account.prefs": {
+          const u = needUser();
+          if (!isPlainObject(m.prefs)) throw new Error("Bad preferences.");
+          accounts.savePrefs(u.id, m.prefs);
+          return void ok();
+        }
+        case "account.password": {
+          const u = needUser();
+          const err = await accounts.changePassword(u.id, String(m.current ?? "").slice(0, 300), String(m.next ?? "").slice(0, 300));
+          if (err) throw new Error(err);
+          const gone = devices.revokeUser(u.id, c.device.id);
+          for (const id of gone) dropDevice(id);
+          audit.record("account.password", actor, { signedOut: gone.length });
+          return void ok({ signedOut: gone.length });
+        }
+        case "account.totp.begin": {
+          const u = needUser();
+          const t = accounts.totpBegin(u.id);
+          const qr = await QRCode.toString(t.uri, { type: "svg", margin: 1, errorCorrectionLevel: "M" });
+          return void ok({ secret: t.secret, qr: `data:image/svg+xml;base64,${Buffer.from(qr).toString("base64")}` });
+        }
+        case "account.totp.enable": {
+          const u = needUser();
+          const codes = accounts.totpEnable(u.id, String(m.code ?? "").slice(0, 20));
+          audit.record("account.2fa.on", actor, {});
+          return void ok({ recovery: codes });
+        }
+        case "account.totp.disable": {
+          const u = needUser();
+          await accounts.totpDisable(u.id, String(m.password ?? "").slice(0, 300));
+          audit.record("account.2fa.off", actor, {});
+          return void ok();
+        }
+
+        // ---------------------------------------------------------- people (owner/admin)
+        case "people.list": {
+          needManager();
+          return void ok({ users: accounts.list(), invites: accounts.invites(), roles: ROLES, me: user?.id ?? null });
+        }
+        case "people.invite": {
+          needManager();
+          const role = String(m.role ?? "member") as Role;
+          const inv = accounts.createInvite(user ?? "cli", role, str(m.label, 48) ?? role, Number(m.days) || undefined);
+          const urls = lanUrls().map((u) => `${u}/#invite=${inv.code}`);
+          const target = urls[0] ?? `${localUrl()}/#invite=${inv.code}`;
+          const qr = await QRCode.toString(target, { type: "svg", margin: 1, errorCorrectionLevel: "M" });
+          audit.record("invite.create", actor, { role, inviteId: inv.id });
+          return void ok({ ...inv, url: target, qr: `data:image/svg+xml;base64,${Buffer.from(qr).toString("base64")}` });
+        }
+        case "people.invite.revoke": {
+          needManager();
+          const done = accounts.revokeInvite(String(m.id ?? ""));
+          if (done) audit.record("invite.revoke", actor, { inviteId: m.id });
+          return void ok(done);
+        }
+        case "people.role": {
+          needManager();
+          const pub = accounts.setRole(user ?? "cli", String(m.id ?? ""), String(m.role ?? "") as Role);
+          devices.setUserScope(pub.id, scopeFor(pub.role));
+          for (const cc of conns) if (cc.device.userId === pub.id) void hello(cc);
+          audit.record("account.role", actor, { username: pub.username, role: pub.role });
+          return void ok(pub);
+        }
+        case "people.remove": {
+          needManager();
+          const gone = accounts.remove(user ?? "cli", String(m.id ?? ""));
+          for (const id of devices.revokeUser(gone.id)) dropDevice(id);
+          audit.record("account.remove", actor, { username: gone.username });
+          return void ok();
+        }
         default:
           throw new Error(`Unknown request "${String(m.t).slice(0, 40)}".`);
       }
@@ -615,7 +826,7 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
       socket.destroy();
       return;
     }
-    const device = devices.authenticate(cookies(req)[cookieName]);
+    const device = authDevice(cookies(req)[cookieName]);
     if (!device) {
       socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
       socket.destroy();
@@ -670,6 +881,7 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
     urls: { local: localUrl(), lan: lanUrls() },
     pairUrl,
     createPairing: (scope, label) => devices.createPairing(scope, label),
+    get setupCode() { return setupCode; },
     close: async () => {
       clearInterval(ping);
       threads.shutdown();

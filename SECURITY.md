@@ -7,13 +7,16 @@ VESYRA lets a phone tell coding agents what to do on your computer. That is a lo
 | Threat | Mitigation |
 |---|---|
 | Someone on your network opens the app | Loopback-only by default. LAN is opt-in. Every request needs a paired device token. |
+| Account password guessed | scrypt (N=2^15) hashes; 10 failures per IP and 8 per username in 15 minutes lock sign-in; unknown usernames cost the same time as real ones; one generic error. Optional TOTP two-step with replay protection and single-use recovery codes. |
+| Strangers create accounts | There is no open signup. The owner needs the one-time setup code from the terminal; everyone else needs a single-use invite from the owner or an admin. |
+| A member grants themselves more access | Devices paired from an account belong to it and never exceed its role. Only owners and admins manage people, devices and the audit log; only the owner makes admins. Removing someone or changing a password signs their other sessions out at once. |
 | Pairing code guessed | ~50-bit single-use codes, 10-minute expiry, per-IP and global lockout after repeated failures. |
 | Token stolen from the browser | HttpOnly, SameSite=Strict cookie; never in URLs, localStorage or JS. Strict CSP blocks injected scripts. |
 | Token sniffed on the network | `--tls` (self-signed) or Tailscale. `vesyra doctor` warns about plain-HTTP LAN mode. |
 | Malicious website talks to VESYRA (CSRF, DNS rebinding) | Host header allowlist, Origin checks on every write and WebSocket upgrade, cookie name scoped to the port. |
 | Lost phone | Revoke from any device or `vesyra revoke <id>`; open sockets close immediately. Phones can be paired approve-only. |
 | Agent tries something destructive | Policy engine hard-blocks destructive and exfiltration patterns before any human sees them, in every mode. |
-| Agent reads secrets | Secrets files always need approval; VESYRA's own device store is always blocked; output is redacted before display and storage. |
+| Agent reads secrets | Secrets files always need approval; VESYRA's own device and account stores are always blocked; output is redacted before display and storage. |
 | Prompt injection in a repo convinces the agent to act | Same policy engine; risky actions still need your approval; approvals time out to deny. |
 | Command injection through VESYRA itself | Prompts travel over stdin, never argv; git uses argv arrays; Windows `.cmd` shims get a strict argument allowlist. |
 | Logs tampered with after the fact | Hash-chained audit log; `vesyra audit verify` pinpoints the broken entry. |

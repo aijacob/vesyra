@@ -10,15 +10,15 @@ The frugal, secure control plane for coding agents. Drive Claude Code, Codex, fr
 Every token metered. Every prompt slimmed. Every risky action approved by you.</p>
 
 <p align="center">
-<a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-c6f45e?style=flat-square&labelColor=141311"></a>
-<img alt="Node 20+" src="https://img.shields.io/badge/node-20%2B-c6f45e?style=flat-square&labelColor=141311">
-<img alt="Tests" src="https://img.shields.io/badge/tests-32%20passing-c6f45e?style=flat-square&labelColor=141311">
-<img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-c6f45e?style=flat-square&labelColor=141311">
+<a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-E83E8C?style=flat-square&labelColor=0F1A2E"></a>
+<img alt="Node 20+" src="https://img.shields.io/badge/node-20%2B-E83E8C?style=flat-square&labelColor=0F1A2E">
+<img alt="Tests" src="https://img.shields.io/badge/tests-39%20passing-E83E8C?style=flat-square&labelColor=0F1A2E">
+<img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-E83E8C?style=flat-square&labelColor=0F1A2E">
 </p>
 
 ---
 
-**V**irtual **E**xecution, **S**ecurity & **Y**ield **R**outing **A**ssistant. The fork in the logo's Y is the idea: every message is routed to the agent that will do it well for the fewest tokens.
+**V**irtual **E**xecution, **S**ecurity & **Y**ield **R**outing **A**ssistant. The split V in the logo is the idea: two routes, one decision. Every message goes to the agent that will do it well for the fewest tokens.
 
 VESYRA runs the agents already signed in on your machine and puts them behind one fast web app you can open on your laptop or phone. Start a thread at your desk, approve the next step from the couch. What makes it different is that it is built to **spend fewer tokens** and to be **safe to expose to a phone**.
 
@@ -44,7 +44,8 @@ VESYRA runs the agents already signed in on your machine and puts them behind on
 VESYRA assumes your phone, your network and your agents can all misbehave.
 
 - **Policy engine on every tool call.** Destructive and exfiltration patterns (`rm -rf /`, `curl | sh`, force-push to main, reverse shells, disk writes, reading VESYRA's own token store) are hard-blocked, never shown as an approval, and can't be overridden by user rules or "full access" mode. Pushes, installs, network calls, secrets files and writes outside the workspace always ask.
-- **Pairing, not passwords.** Single-use 10-character codes that expire in minutes, shown only in your terminal or as a QR. Brute force locks the caller out. Only `sha256(token)` is stored.
+- **Local accounts, no cloud.** The first account (the owner) needs a one-time setup code printed in your terminal; everyone after that needs an invite. Passwords are hashed with scrypt, sign-in failures lock the IP and the username for 15 minutes, errors never say which part was wrong, and two-step sign-in (TOTP, with single-use recovery codes) is built in. Roles (owner, admin, member, approver, viewer) set what each person's devices can do.
+- **Or pairing, with no account at all.** Single-use 10-character codes that expire in minutes, shown only in your terminal or as a QR. Brute force locks the caller out. Only `sha256(token)` is stored.
 - **HttpOnly, SameSite=Strict cookies.** Tokens never appear in URLs or JavaScript-readable storage.
 - **Scoped devices.** Pair a phone as *approve-only*: it can approve or deny but can't start work or change settings. Revoke any device instantly; its socket is closed.
 - **Browser hardening.** Strict CSP (`script-src 'self'`, no inline code, no third-party anything), DNS-rebinding protection via a Host allowlist, Origin checks on every write and WebSocket upgrade, no framing.
@@ -76,6 +77,22 @@ You need at least one agent installed and signed in:
 | Any ACP agent | add it to `providers.acp` in config | live, per tool call |
 
 Try everything offline first with the built-in demo agent: `vesyra --demo --open`.
+
+### First run
+
+`vesyra` prints a link that opens **Create account** with the one-time setup code already filled in. That account is the owner. Prefer no accounts? Use the pairing link printed under it instead.
+
+Add people from **Settings → People → Invite someone** (or `vesyra invite --role member`). Each invite is single use, expires in 7 days and carries a role:
+
+| Role | Can do |
+|---|---|
+| Owner | Everything, including people and devices. There is one owner. |
+| Admin | Everything, including inviting and removing people. Only the owner can make admins. |
+| Member | Runs agents and changes settings. Can't manage people. |
+| Approver | Answers approvals only. Good for a phone. |
+| Viewer | Watches threads and spend. |
+
+Forgot a password? On the computer running VESYRA, `vesyra reset-password <username>` prints a 15-minute reset code for the sign-in page.
 
 ## Use it from your phone
 
@@ -156,19 +173,29 @@ Point it at any OpenAI-compatible server with `providers.local.baseUrl`.
 
 **Settings → Customize** (or the Customize link under the meter):
 
-- Theme (system, dark, light), six accent colours, comfortable or compact density, three text sizes, four conversation widths
-- Show or hide the thread list and meter, and put the meter on the left or right
-- Choose which header controls appear (mode switch, agent picker, auto-switch chip, diff)
-- Tool calls collapsed, expanded or hidden; token stats, timestamps and info notes on or off
-- Meter widgets: turn each on or off and reorder them
+- **Skins.** *Flight Deck* (default): navy cockpit glass, a magenta route line, flight-strip threads and a spend dial. *Switchyard*: signal-box panel, pill controls, lamps and segmented tracks. *Banknote*: security-print green, Bodoni numerals, hairline ledgers and a guilloche authorisation slip. Each has a dark and a light palette.
+- **Colour.** System, dark or light; normal or high contrast; eight accent presets or any custom colour; skin, sharp, soft or round corners.
+- **Type.** The skin's font, your system font, or Atkinson Hyperlegible; four text sizes; three code sizes; compact (12.4k) or full (12,400) numbers.
+- **Layout.** Compact, comfortable or spacious density; four conversation widths; document or bubble messages; three thread-list widths; show or hide the thread list and meter, meter left or right; pick the header controls.
+- **Threads.** Group by recent, project or status; costs and agent lines on or off; tool calls collapsed, expanded or hidden; token stats, timestamps and info notes on or off.
+- **Composer.** Send with Enter or Ctrl/Cmd+Enter; live token estimate on or off.
+- **Money.** Show costs in USD, AED, EUR, GBP, INR and more at a rate you set (budgets stay in USD).
+- **Alerts and motion.** Approval chime, desktop notifications, and system, reduced or full motion.
+- **Meter widgets.** Turn each on or off and reorder them.
+- **Export, import and reset**, and if you're signed in, sync to your account so every device you sign in on looks the same.
 
-Preferences are stored on each device, so your phone can be minimal while your desktop shows everything.
+The logo never changes with skin or accent: navy or white letters with the magenta route, so it stays recognisable everywhere.
 
 ## Commands
 
 ```text
 vesyra [start] [--port 4317] [--lan] [--tls] [--open] [--demo]
 vesyra pair [--scope full|approve|read]   new pairing code and QR
+vesyra setup-code                         new code for creating the owner account
+vesyra invite [--role member] [--days 7]  invite someone (admin|member|approver|viewer)
+vesyra users                              accounts and open invites
+vesyra reset-password <username>          one-time reset code (also clears two-step)
+vesyra remove-user <username>             delete an account, sign out its devices
 vesyra devices                            list paired devices
 vesyra revoke <id> | --all                revoke access
 vesyra usage [--days 7]                   token and cost report
@@ -208,7 +235,8 @@ In a thread: `/remember <fact>`, `/memory`, `/forget <n>`, `/fresh`, `/cost`, `/
     ]
   },
   "notify": { "url": "https://ntfy.sh/your-private-topic" },
-  "security": { "allowFullAccess": false, "redactSecrets": true, "approvalTimeoutSeconds": 600 }
+  "security": { "allowFullAccess": false, "redactSecrets": true, "approvalTimeoutSeconds": 600,
+                "passwordMinLength": 12, "maxFailedLoginsPerIp": 10, "maxFailedLoginsPerUser": 8, "inviteDays": 7 }
 }
 ```
 
@@ -226,14 +254,21 @@ In a thread: `/remember <fact>`, `/memory`, `/forget <n>`, `/fresh`, `/cost`, `/
 
 ## Brand
 
-Wordmark and icon live in [`assets/brand`](assets/brand): dark, light and mono wordmarks, a theme-aware version (`currentColor` plus the accent variable), and app icons including a maskable variant. All are pure vector geometry with no font dependency.
+Wordmark and icon live in [`assets/brand`](assets/brand): the split V (one stem ink, one magenta) as the icon and the first letter of a Red Hat Display wordmark. Dark, light and mono wordmarks, app icons, a maskable icon and a favicon. All are outlined vector paths with no font dependency.
+
+| | Dark | Light |
+|---|---|---|
+| Letters | `#E8EEF7` | `#0F1A2E` |
+| Route | `#E83E8C` | `#D0246F` |
+
+Bundled fonts are under the SIL Open Font License ([web/fonts/LICENSE.md](web/fonts/LICENSE.md)). Skin photos are free Pexels stock, recoloured per skin ([web/img/CREDITS.md](web/img/CREDITS.md)).
 
 ## Development
 
 ```bash
 git clone https://github.com/aijacob/vesyra && cd vesyra
 npm install
-npm test          # 32 tests: policy, redaction, slimmer, audit, router, local and browser models, full server e2e
+npm test          # 39 tests: policy, redaction, slimmer, audit, router, local and browser models, accounts and TOTP, full server e2e
 npm run dev -- --demo
 ```
 

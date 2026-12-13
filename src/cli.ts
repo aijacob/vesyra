@@ -36,6 +36,11 @@ function help(): void {
 ${c.bold("Usage")}
   vesyra [start] [--port 4317] [--lan] [--tls] [--open]   start the server
   vesyra pair [--scope full|approve|read]                 new pairing code (+ QR)
+  vesyra setup-code                                       new code for creating the owner account
+  vesyra invite [--role member] [--days 7]                invite someone (admin|member|approver|viewer)
+  vesyra users                                            list accounts and open invites
+  vesyra reset-password <username>                        one-time reset code (also clears two-step)
+  vesyra remove-user <username>                           delete an account and sign out its devices
   vesyra devices                                          list paired devices
   vesyra revoke <id> | --all                              revoke device access
   vesyra usage [--days 7]                                 token and cost report
@@ -99,14 +104,22 @@ async function start(): Promise<void> {
 
   const srv = await startServer(cfg);
   const owner = srv.createPairing("full", "this computer");
-  const local = srv.pairUrl(owner.code, false);
+  const pairLink = srv.pairUrl(owner.code, false);
+  const home = srv.urls.local;
+  const local = srv.setupCode ? `${home}/#setup=${srv.setupCode}` : home;
 
   console.log("");
   console.log(`  ${c.lime("VESYRA")} ${c.dim(VERSION)} is running`);
   console.log("");
-  console.log(`  ${c.bold("Open on this computer")}  ${local}`);
+  if (srv.setupCode) {
+    console.log(`  ${c.bold("Create the owner account".padEnd(27))} ${local}`);
+    console.log(`  ${" ".repeat(28)}${c.dim(`Setup code ${srv.setupCode} is filled in. It works once.`)}`);
+  } else {
+    console.log(`  ${c.bold("Sign in".padEnd(27))} ${home}`);
+  }
+  console.log(`  ${c.bold("Or pair without an account".padEnd(27))} ${pairLink}`);
   if (srv.urls.lan.length) {
-    console.log(`  ${c.bold("On your network")}        ${srv.urls.lan.join("  ")}`);
+    console.log(`  ${c.bold("On your network".padEnd(27))} ${srv.urls.lan.join("  ")}`);
     if (!cfg.tls.enabled) console.log(`  ${c.yellow("!")} LAN traffic is unencrypted. Use --tls, or Tailscale (see README).`);
     const phone = srv.createPairing("full", "phone");
     console.log("");
@@ -138,6 +151,49 @@ async function pair(): Promise<void> {
     console.log(`  Phone:         ${lan[0]}\n`);
     await printQr(lan[0]!);
   } else console.log(c.dim("  Server is loopback-only. Start with --lan --tls for phone access."));
+}
+
+async function setupCodeCmd(): Promise<void> {
+  const r = await admin("/api/admin/setup-code");
+  console.log(`\n  Setup code ${c.bold(String(r.code))} ${c.dim("(single use, creates the owner account)")}`);
+  console.log(`  ${r.local}\n`);
+}
+
+async function invite(): Promise<void> {
+  const role = String(flags.get("role") ?? "member");
+  const r = await admin("/api/admin/invite", { role, label: flags.get("label") ?? role, days: Number(flags.get("days") ?? 0) || undefined });
+  console.log(`\n  Invite code ${c.bold(String(r.code))} ${c.dim(`(${role}, single use, expires ${new Date(Number(r.expiresAt)).toLocaleString()})`)}`);
+  console.log(`  This computer: ${r.local}`);
+  const lan = r.lan as string[];
+  if (lan.length) {
+    console.log(`  Network:       ${lan[0]}\n`);
+    await printQr(lan[0]!);
+  } else console.log("");
+}
+
+async function users(): Promise<void> {
+  const r = await admin("/api/admin/users");
+  const list = r.users as { username: string; displayName: string; role: string; twoFactor: boolean; lastLoginAt: number | null }[];
+  if (!list.length) console.log("No accounts yet. Run `vesyra setup-code` and create the owner account.");
+  for (const u of list) console.log(`${c.bold(u.username.padEnd(20))} ${u.role.padEnd(9)} ${u.twoFactor ? "2-step " : "       "} ${c.dim(u.lastLoginAt ? `last sign-in ${new Date(u.lastLoginAt).toLocaleString()}` : "never signed in")}`);
+  const inv = r.invites as { role: string; label: string; expiresAt: number; createdBy: string }[];
+  if (inv.length) {
+    console.log(c.dim("\nOpen invites"));
+    for (const i of inv) console.log(`  ${i.role.padEnd(9)} ${i.label.padEnd(20)} ${c.dim(`by ${i.createdBy}, expires ${new Date(i.expiresAt).toLocaleString()}`)}`);
+  }
+}
+
+async function resetPassword(): Promise<void> {
+  if (!argv[1]) throw new Error("Usage: vesyra reset-password <username>");
+  const r = await admin("/api/admin/reset", { username: argv[1] });
+  console.log(`\n  Reset code ${c.bold(String(r.code))} ${c.dim("(single use, 15 minutes)")}`);
+  console.log(`  Open ${r.local} and choose a new password. Two-step sign-in is turned off by the reset.\n`);
+}
+
+async function removeUser(): Promise<void> {
+  if (!argv[1]) throw new Error("Usage: vesyra remove-user <username>");
+  await admin("/api/admin/remove-user", { username: argv[1] });
+  console.log(`Removed ${argv[1]} and signed out their devices.`);
 }
 
 function devices(): void {
@@ -192,9 +248,10 @@ async function doctor(): Promise<void> {
   if (!isLoopback(cfg.host) && !cfg.tls.enabled) console.log(`${c.yellow("warn")} host is ${cfg.host} without TLS: tokens cross your network in clear text.`);
   if (cfg.security.allowFullAccess) console.log(`${c.yellow("warn")} security.allowFullAccess is on: agents can be given unrestricted mode.`);
   if (!cfg.security.redactSecrets) console.log(`${c.yellow("warn")} secret redaction is off.`);
-  if (process.platform !== "win32" && existsSync(paths.devices())) {
-    const mode = statSync(paths.devices()).mode & 0o777;
-    console.log(`${mode & 0o077 ? c.yellow("warn") : c.lime("ok")}   device store permissions ${mode.toString(8)}${mode & 0o077 ? " (should be 600)" : ""}`);
+  for (const [label, file] of [["device store", paths.devices()], ["account store", paths.users()]] as const) {
+    if (process.platform === "win32" || !existsSync(file)) continue;
+    const mode = statSync(file).mode & 0o777;
+    console.log(`${mode & 0o077 ? c.yellow("warn") : c.lime("ok")}   ${label} permissions ${mode.toString(8)}${mode & 0o077 ? " (should be 600)" : ""}`);
   }
   const v = AuditLog.verify(paths.audit());
   console.log(`${v.ok ? c.lime("ok") : c.red("fail")}   audit log ${v.count} entries${v.ok ? ", chain intact" : `, broken at line ${v.brokenAt}: ${v.reason}`}`);
@@ -220,6 +277,11 @@ async function main(): Promise<void> {
     case "start": return start();
     case "pair": return pair();
     case "devices": return devices();
+    case "setup-code": return setupCodeCmd();
+    case "invite": return invite();
+    case "users": return users();
+    case "reset-password": return resetPassword();
+    case "remove-user": return removeUser();
     case "revoke": return revoke();
     case "usage": return usage();
     case "doctor": return doctor();

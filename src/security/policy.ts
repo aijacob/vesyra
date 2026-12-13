@@ -54,7 +54,7 @@ const HARD_DENY_BASH: Array<[RegExp, string]> = [
   [/\bRemove-Item\b[^\n]*-Recurse[^\n]*\s(?:[A-Za-z]:\\?\s*$|[A-Za-z]:\\\*|\$env:USERPROFILE|~)(?:\s|$)/i, "recursive delete of a drive or user profile"],
   [/\bgit\s+push\b[^\n]*(?:--force\b|-f\b|--force-with-lease\b)[^\n]*\b(?:main|master|production|prod|release)\b/, "force-push to a protected branch"],
   [/\bgit\s+push\b[^\n]*\b(?:main|master)\b[^\n]*(?:--force\b|-f\b)/, "force-push to a protected branch"],
-  [/(?:^|[\s;&|])(?:cat|type|less|more|cp|scp|curl|base64)\b[^\n]*\.vesyra[\\/](?:devices|config)\.json/, "reading vesyra's own device tokens"],
+  [/(?:^|[\s;&|])(?:cat|type|less|more|cp|scp|curl|base64)\b[^\n]*\.vesyra[\\/](?:devices|config|users)\.json|\.vesyra[\\/]admin\.secret/, "reading vesyra's own device tokens"],
   [/\bhistory\s+-c\b|\bunset\s+HISTFILE\b/, "erasing shell history"],
   [/\b(?:nc|ncat|netcat)\b[^\n]*\s-e\s/, "reverse shell"],
   [/\/dev\/tcp\/[0-9a-z.\-]+\/\d+/i, "raw TCP socket from the shell"],
@@ -86,7 +86,7 @@ const SAFE_BASH_PREFIXES = [
 const SHELL_META = /[;&|`$<>]|\$\(|\n/;
 
 const SENSITIVE_PATH = /(?:^|[\\/])(?:\.env(?:\.[\w.-]+)?|[^\\/]*\.pem|[^\\/]*\.key|id_rsa[^\\/]*|id_ed25519[^\\/]*|\.npmrc|\.netrc|\.pypirc|credentials(?:\.json)?|secrets?\.(?:json|ya?ml|toml))$|(?:^|[\\/])\.(?:ssh|aws|gnupg|kube|docker)(?:[\\/]|$)/i;
-const VESYRA_PRIVATE = /(?:^|[\\/])\.vesyra[\\/](?:devices\.json|config\.json|tls[\\/])/i;
+const VESYRA_PRIVATE = /(?:^|[\\/])\.vesyra[\\/](?:devices\.json|users\.json|config\.json|admin\.secret|tls[\\/])/i;
 
 const READ_TOOLS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead", "TodoWrite", "TodoRead", "ExitPlanMode", "BashOutput", "ListMcpResources", "ReadMcpResource"]);
 const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);

@@ -5,18 +5,21 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 
 // Theme-aware wordmark (currentColor + accent variable), loaded once from our own origin.
+// The split V uses two clip paths, so every copy on the page gets its own ids.
 let WORDMARK = "";
+let wmSeq = 0;
+const wordmarkSvg = () => { const k = ++wmSeq; return WORDMARK.replace(/(id="|url\(#)(Lt|Rt)/g, `$1$2${k}`); };
 fetch("wordmark.svg").then((r) => r.text()).then((t) => {
   if (!t.trimStart().startsWith("<svg")) return;
   WORDMARK = t;
-  document.querySelectorAll(".wordmark").forEach((el) => { el.innerHTML = t; });
+  document.querySelectorAll(".wordmark").forEach((el) => { el.innerHTML = wordmarkSvg(); });
 }).catch(() => {});
 function wordmarkEl(cls = "") {
   const el = document.createElement("span");
   el.className = `wordmark ${cls}`.trim();
   el.setAttribute("role", "img");
   el.setAttribute("aria-label", "VESYRA");
-  if (WORDMARK) el.innerHTML = WORDMARK; else el.textContent = "VESYRA";
+  if (WORDMARK) el.innerHTML = wordmarkSvg(); else el.textContent = "VESYRA";
   return el;
 }
 
@@ -49,14 +52,22 @@ function h(tag, attrs = {}, ...kids) {
 const fmt = {
   n(v) {
     v = Number(v) || 0;
+    if (typeof P !== "undefined" && P.numbers === "full") return Math.round(v).toLocaleString();
     if (v >= 1e6) return (v / 1e6).toFixed(2) + "M";
     if (v >= 1e4) return (v / 1e3).toFixed(1) + "k";
     return Math.round(v).toLocaleString();
   },
+  /** Costs are tracked in USD and shown in the viewer's currency at their saved rate. */
   usd(v) {
     v = Number(v) || 0;
-    if (v === 0) return "$0";
-    return v < 0.01 ? "$" + v.toFixed(4) : "$" + v.toFixed(2);
+    const cur = (typeof P !== "undefined" && P.currency) || { code: "USD", rate: 1 };
+    const x = v * (Number(cur.rate) || 1);
+    const tiny = x !== 0 && Math.abs(x) < 0.01;
+    try {
+      return new Intl.NumberFormat(undefined, { style: "currency", currency: cur.code, minimumFractionDigits: x === 0 ? 0 : tiny ? 4 : 2, maximumFractionDigits: x === 0 ? 0 : tiny ? 4 : 2 }).format(x);
+    } catch {
+      return `${cur.code} ${x.toFixed(tiny ? 4 : 2)}`;
+    }
   },
   pct(v) { return Math.round((Number(v) || 0) * 100) + "%"; },
   ago(ts) {
@@ -142,6 +153,8 @@ function blocks(text) {
 
 const S = {
   device: null,
+  user: null,
+  manager: false,
   providers: [],
   threads: new Map(),
   approvals: new Map(),
@@ -170,36 +183,116 @@ const WIDGETS = {
   agents: "Agents",
   savings: "Savings controls",
 };
+const SKINS = {
+  flight: { name: "Flight Deck", desc: "Navy cockpit glass, a magenta route line and flight-strip threads.", dark: ["#14223A", "#0F1A2E", "#E83E8C", "#3FC8E4"], light: ["#FFFFFF", "#F3F6FA", "#C81F6E", "#0A7FA3"],
+    approval: "Clearance requested", expires: (t) => `auto-deny ${t}`, today: "Spend today" },
+  switch: { name: "Switchyard", desc: "Signal-box panel with pill controls, lamps and segmented tracks.", dark: ["#1A2027", "#12161B", "#7AA2FF", "#4CC27E"], light: ["#FFFFFF", "#EEF1F4", "#2457D6", "#2E9E5B"],
+    approval: "Waiting at signal", expires: (t) => `auto-deny in ${t}`, today: "Spend today" },
+  note: { name: "Banknote", desc: "Security-print green, Bodoni numerals and hairline ledgers.", dark: ["#122822", "#0D1F1A", "#D4B062", "#E7EEE6"], light: ["#F1F4EE", "#E6EBE3", "#B8202E", "#123F33"],
+    approval: "Authorisation required", expires: (t) => `void after ${t}`, today: "Spent today" },
+};
+const ACCENTS = [
+  ["skin", "Skin default"], ["magenta", "Magenta", "#E83E8C", "#C81F6E"], ["cyan", "Cyan", "#3FC8E4", "#0A7FA3"], ["blue", "Blue", "#7AA2FF", "#2457D6"],
+  ["green", "Green", "#4CC27E", "#1F7A45"], ["amber", "Amber", "#F5B700", "#8A6500"], ["red", "Red", "#F0524F", "#C42B28"], ["violet", "Violet", "#A98BFF", "#6A4BD6"], ["mono", "Ink"],
+];
+const CURRENCIES = [["USD", 1], ["AED", 3.6725], ["EUR", 0.92], ["GBP", 0.79], ["INR", 84], ["SAR", 3.75], ["JPY", 150], ["CAD", 1.37], ["AUD", 1.52], ["SGD", 1.34]];
 const DEFAULT_PREFS = {
-  theme: "system", accent: "lime", density: "comfortable", font: "m", width: "normal",
-  sidebar: true, meter: true, meterSide: "right",
+  skin: "flight", theme: "system", accent: "skin", accentCustom: "#E83E8C",
+  corners: "skin", uiFont: "skin", font: "m", codeSize: "m", density: "comfortable", width: "normal",
+  msgStyle: "document", contrast: "normal", motion: "system",
+  sidebar: true, sideWidth: "normal", meter: true, meterSide: "right",
+  grouping: "recent", threadCost: true, threadSub: true,
+  sendKey: "enter", estimate: true,
+  currency: { code: "USD", rate: 1 }, numbers: "compact",
+  sound: false,
   widgets: Object.keys(WIDGETS).map((id) => ({ id, on: id !== "agents" })),
   topbar: { mode: true, agent: true, auto: true, diff: true },
   transcript: { tools: "collapsed", turnStats: true, timestamps: false, infoNotices: true },
   browserModel: { model: "", autoload: false },
+  sync: true,
+  updatedAt: 0,
 };
-function loadPrefs() {
-  let p = {};
-  try { p = JSON.parse(localStorage.getItem("vesyra.prefs") || "{}"); } catch { /* private mode */ }
-  const merged = { ...DEFAULT_PREFS, ...p, topbar: { ...DEFAULT_PREFS.topbar, ...(p.topbar || {}) }, transcript: { ...DEFAULT_PREFS.transcript, ...(p.transcript || {}) }, browserModel: { ...DEFAULT_PREFS.browserModel, ...(p.browserModel || {}) } };
-  // Keep widget order from prefs, add any new widgets at the end.
+// Kept on each device even when preferences sync to the account.
+const LOCAL_ONLY = ["browserModel", "sync"];
+function mergePrefs(p) {
+  p = p && typeof p === "object" ? p : {};
+  const merged = { ...structuredClone(DEFAULT_PREFS), ...p,
+    topbar: { ...DEFAULT_PREFS.topbar, ...(p.topbar || {}) },
+    transcript: { ...DEFAULT_PREFS.transcript, ...(p.transcript || {}) },
+    browserModel: { ...DEFAULT_PREFS.browserModel, ...(p.browserModel || {}) },
+    currency: { ...DEFAULT_PREFS.currency, ...(p.currency || {}) } };
+  if (!SKINS[merged.skin]) merged.skin = "flight";
+  // Older builds stored accent names that no longer exist.
+  if (!ACCENTS.some(([id]) => id === merged.accent) && merged.accent !== "custom") merged.accent = "skin";
   const known = (Array.isArray(p.widgets) ? p.widgets : []).filter((w) => WIDGETS[w.id]);
   for (const id of Object.keys(WIDGETS)) if (!known.some((w) => w.id === id)) known.push({ id, on: DEFAULT_PREFS.widgets.find((w) => w.id === id).on });
   merged.widgets = known;
   return merged;
 }
+function loadPrefs() {
+  try { return mergePrefs(JSON.parse(localStorage.getItem("vesyra.prefs") || "{}")); } catch { return mergePrefs({}); }
+}
 let P = loadPrefs();
-function savePrefs() {
+let prefsSyncTimer = null;
+function savePrefs({ sync = true } = {}) {
+  P.updatedAt = Date.now();
   try { localStorage.setItem("vesyra.prefs", JSON.stringify(P)); } catch { /* private mode */ }
   applyPrefs();
+  if (sync && P.sync && S.user) {
+    clearTimeout(prefsSyncTimer);
+    prefsSyncTimer = setTimeout(() => { req("account.prefs", { prefs: syncablePrefs() }).catch(() => {}); }, 900);
+  }
+}
+function syncablePrefs() {
+  const out = structuredClone(P);
+  for (const k of LOCAL_ONLY) delete out[k];
+  return out;
+}
+/** Take the account's copy when it is newer than this device's. */
+function adoptRemotePrefs(remote) {
+  if (!remote || !P.sync || !(Number(remote.updatedAt) > Number(P.updatedAt || 0))) return false;
+  const keep = Object.fromEntries(LOCAL_ONLY.map((k) => [k, P[k]]));
+  P = mergePrefs({ ...remote, ...keep });
+  try { localStorage.setItem("vesyra.prefs", JSON.stringify(P)); } catch { /* private mode */ }
+  applyPrefs();
+  return true;
+}
+
+const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+const resolvedMode = () => (P.theme === "system" ? (darkQuery.matches ? "dark" : "light") : P.theme);
+function inkOn(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
+  if (!m) return "#ffffff";
+  const n = parseInt(m[1], 16);
+  const lin = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  const L = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+  return L > 0.36 ? "#0B1220" : "#FFFFFF";
 }
 function applyPrefs() {
   const r = document.documentElement;
-  if (P.theme === "system") delete r.dataset.theme; else r.dataset.theme = P.theme;
-  r.dataset.accent = P.accent;
-  r.dataset.density = P.density;
-  r.dataset.font = P.font;
-  r.dataset.width = P.width;
+  const mode = resolvedMode();
+  Object.assign(r.dataset, {
+    skin: P.skin, mode, corners: P.corners, uifont: P.uiFont, font: P.font, code: P.codeSize,
+    density: P.density, width: P.width, msg: P.msgStyle, side: P.sideWidth, contrast: P.contrast,
+    motion: P.motion === "system" ? (motionQuery.matches ? "reduce" : "full") : P.motion,
+  });
+  r.style.removeProperty("--signal");
+  r.style.removeProperty("--signal-ink");
+  const preset = ACCENTS.find(([id]) => id === P.accent);
+  if (P.accent === "custom" && /^#[0-9a-f]{6}$/i.test(P.accentCustom)) {
+    r.style.setProperty("--signal", P.accentCustom);
+    r.style.setProperty("--signal-ink", inkOn(P.accentCustom));
+  } else if (P.accent === "mono") {
+    r.style.setProperty("--signal", "var(--ink)");
+    r.style.setProperty("--signal-ink", "var(--bg)");
+  } else if (preset && preset[2]) {
+    const hex = mode === "dark" ? preset[2] : preset[3];
+    r.style.setProperty("--signal", hex);
+    r.style.setProperty("--signal-ink", inkOn(hex));
+  }
+  const bg = getComputedStyle(r).getPropertyValue("--bg").trim();
+  document.querySelectorAll('meta[name="theme-color"]').forEach((m) => { m.setAttribute("content", bg || "#0F1A2E"); m.removeAttribute("media"); });
   const shell = document.querySelector(".shell");
   if (shell) {
     shell.classList.toggle("no-side", !P.sidebar);
@@ -207,9 +300,35 @@ function applyPrefs() {
     shell.classList.toggle("meter-left", P.meterSide === "left");
   }
 }
+darkQuery.addEventListener?.("change", () => { if (P.theme === "system") applyPrefs(); });
+motionQuery.addEventListener?.("change", () => { if (P.motion === "system") applyPrefs(); });
 applyPrefs();
+const skin = () => SKINS[P.skin] || SKINS.flight;
+
+/** A short two-note chime for approvals. Off unless turned on in Customize. */
+let audioCtx = null;
+function chime() {
+  if (!P.sound) return;
+  try {
+    audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
+    const t0 = audioCtx.currentTime;
+    [[880, 0], [660, 0.14]].forEach(([f, d]) => {
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = "sine";
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t0 + d);
+      g.gain.exponentialRampToValueAtTime(0.09, t0 + d + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + d + 0.16);
+      o.connect(g).connect(audioCtx.destination);
+      o.start(t0 + d);
+      o.stop(t0 + d + 0.18);
+    });
+  } catch { /* audio blocked */ }
+}
 
 const full = () => S.device?.scope === "full";
+const isManager = () => !!S.manager;
 const canApprove = () => S.device && S.device.scope !== "read";
 
 // ------------------------------------------------------------------ socket
@@ -278,6 +397,9 @@ function onServer(m) {
   switch (m.t) {
     case "hello":
       S.device = m.device;
+      S.user = m.user || null;
+      S.manager = !!m.manager;
+      adoptRemotePrefs(m.prefs);
       S.providers = m.providers;
       S.threads = new Map(m.threads.map((t) => [t.id, t]));
       S.approvals = new Map(m.approvals.map((a) => [a.id, a]));
@@ -343,6 +465,7 @@ function onServer(m) {
       renderApprovals();
       renderSide();
       notifyApproval(m.approval);
+      if (canApprove()) chime();
       break;
     case "approval.done":
       S.approvals.delete(m.id);
@@ -398,44 +521,225 @@ function deviceName() {
   return "Browser";
 }
 
+// ------------------------------------------------------------------ sign in, create account, pair
+
+const AUTH = { tab: null, codes: {}, status: null };
+
 function showPair(message) {
+  showAuth(S.pairCode ? "pair" : null, message);
+}
+
+/** Rough strength: length dominates, variety helps, repeats and common words hurt. 0 to 4. */
+function pwScore(pw, min) {
+  if (!pw) return 0;
+  let s = pw.length >= min ? 2 : pw.length >= 8 ? 1 : 0;
+  const kinds = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(pw)).length;
+  if (pw.length >= min + 4) s++;
+  if (kinds >= 3 || /\s/.test(pw.trim())) s++;
+  if (/^(.)\1+$/.test(pw) || /password|qwerty|12345|letmein/i.test(pw)) s = Math.min(s, 1);
+  return Math.max(pw.length ? 1 : 0, Math.min(4, s));
+}
+
+function passwordField(label, { autocomplete = "current-password", min = 0, meter = false } = {}) {
+  const input = h("input", { type: "password", autocomplete, maxlength: 256, required: true, "aria-label": label });
+  const toggle = h("button", { type: "button", class: "btn ghost sm", "aria-label": "Show password", onclick: () => {
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    toggle.textContent = show ? "Hide" : "Show";
+    toggle.setAttribute("aria-label", show ? "Hide password" : "Show password");
+  } }, "Show");
+  const bar = meter ? h("div", { class: "meter-pw", "data-score": "0", "aria-hidden": "true" }, h("i"), h("i"), h("i"), h("i")) : null;
+  const hint = meter ? h("small", { text: `At least ${min} characters. A short sentence you can remember works well.` }) : null;
+  if (meter) input.addEventListener("input", () => {
+    const sc = pwScore(input.value, min);
+    bar.dataset.score = String(sc);
+    hint.textContent = input.value.length && input.value.length < min ? `${min - input.value.length} more characters` : sc >= 3 ? "Strong" : input.value ? "Longer is stronger" : `At least ${min} characters. A short sentence you can remember works well.`;
+  });
+  return { input, el: h("label", { class: "field" }, h("span", { text: label }), h("div", { class: "pw-wrap" }, input, toggle), bar, hint) };
+}
+
+async function authPost(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error || "Request failed"); e.data = j; throw e; }
+  return j;
+}
+
+function enterApp() {
+  for (const k of Object.keys(AUTH.codes)) delete AUTH.codes[k];
+  S.pairCode = null;
+  const app = $("#app");
+  app.replaceChildren(h("div", { class: "boot-mark" }));
+  app.className = "boot";
+  connect();
+}
+
+async function showAuth(tab, message) {
   ws = null;
   const app = $("#app");
   app.className = "";
-  const code = h("input", { class: "code-input", maxlength: 14, autocomplete: "one-time-code", inputmode: "text", "aria-label": "Pairing code", value: S.pairCode || "", placeholder: "XXXXXXXXXX" });
-  const name = h("input", { value: deviceName(), maxlength: 48, "aria-label": "Device name" });
+  if (!AUTH.status) {
+    try { AUTH.status = await (await fetch("/api/auth/status", { cache: "no-store" })).json(); } catch { AUTH.status = { hasOwner: true, minLength: 12 }; }
+  }
+  const st = AUTH.status;
+  AUTH.tab = tab || AUTH.tab || (S.pairCode ? "pair" : AUTH.codes.reset ? "reset" : AUTH.codes.invite || !st.hasOwner ? "signup" : "signin");
   const err = h("div", { class: "err", role: "alert" }, message || "");
-  const btn = h("button", { class: "btn primary", type: "submit", text: "Pair this device" });
-  const form = h("form", { class: "pair-card", onsubmit: async (e) => {
-    e.preventDefault();
-    btn.disabled = true;
-    err.textContent = "";
-    try {
-      const r = await fetch("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: code.value, name: name.value }) });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error || "Pairing failed");
-      S.pairCode = null;
-      app.replaceChildren(h("div", { class: "boot-mark" }));
-      app.className = "boot";
-      connect();
-    } catch (e2) {
-      err.textContent = e2.message;
-      btn.disabled = false;
-    }
-  } },
-    h("div", { class: "brand" }, wordmarkEl("lg")),
-    h("p", { class: "tagline", text: "Virtual Execution, Security & Yield Routing Assistant" }),
-    h("h1", { text: "Pair this device" }),
-    h("p", { text: "Enter the code printed by `vesyra` in your terminal, or scan its QR code. Codes are single-use and expire in minutes." }),
-    h("label", { class: "field" }, h("span", { text: "Code" }), code),
-    h("label", { class: "field" }, h("span", { text: "Name this device" }), name),
-    err,
-    btn,
-    h("p", { class: "caption", text: "Lost the code? Run `vesyra pair` on the computer running VESYRA." }),
-  );
-  app.replaceChildren(h("main", { class: "pair" }, form));
-  if (S.pairCode) form.requestSubmit();
-  else code.focus();
+  const cardBody = h("div", { class: "auth-form" });
+  const tabs = [["signin", "Sign in"], ["signup", "Create account"], ["pair", "Pair device"]];
+  const tabBar = h("div", { class: "auth-tabs", role: "tablist" });
+  const heading = h("h1");
+  const lead = h("p");
+
+  const busy = (btn, on, label) => { btn.disabled = on; if (label) btn.textContent = label; };
+
+  function render() {
+    err.textContent = err.dataset.keep ? err.textContent : "";
+    delete err.dataset.keep;
+    tabBar.replaceChildren(...tabs.map(([id, label]) => h("button", { type: "button", role: "tab", "aria-selected": AUTH.tab === id || (AUTH.tab === "reset" && id === "signin") ? "true" : "false", onclick: () => { AUTH.tab = id; render(); } }, label)));
+    if (AUTH.tab === "signin") renderSignin();
+    else if (AUTH.tab === "signup") renderSignup();
+    else if (AUTH.tab === "reset") renderReset();
+    else renderPairForm();
+  }
+
+  function renderSignin(needTotp = false, keep = {}) {
+    heading.textContent = "Sign in";
+    lead.textContent = st.hasOwner ? "Use your VESYRA account on this computer." : "No accounts exist yet. Create the owner account first, or pair with a code.";
+    const user = h("input", { autocomplete: "username", autocapitalize: "none", spellcheck: "false", maxlength: 32, required: true, value: keep.username || "", "aria-label": "Username" });
+    const pw = passwordField("Password");
+    if (keep.password) pw.input.value = keep.password;
+    const totp = h("input", { class: "code-input", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 12, placeholder: "123456", "aria-label": "Authenticator code" });
+    const btn = h("button", { class: "btn accent block", type: "submit" }, needTotp ? "Verify and sign in" : "Sign in");
+    const form = h("form", { class: "auth-form", onsubmit: async (e) => {
+      e.preventDefault();
+      busy(btn, true, "Checking...");
+      err.textContent = "";
+      try {
+        await authPost("/api/auth/login", { username: user.value, password: pw.input.value, totp: needTotp ? totp.value : undefined });
+        enterApp();
+      } catch (e2) {
+        if (e2.data?.needTotp && !needTotp) { renderSignin(true, { username: user.value, password: pw.input.value }); return; }
+        err.textContent = e2.message;
+        busy(btn, false, needTotp ? "Verify and sign in" : "Sign in");
+      }
+    } },
+      h("label", { class: "field" }, h("span", { text: "Username" }), user),
+      pw.el,
+      needTotp ? h("label", { class: "field" }, h("span", { text: "Code from your authenticator app" }), totp, h("small", { text: "Lost your phone? Enter one of your recovery codes instead." })) : null,
+      err, btn,
+      h("button", { type: "button", class: "linkish", onclick: () => { AUTH.tab = "reset"; render(); } }, "Forgot your password?"));
+    cardBody.replaceChildren(form);
+    (needTotp ? totp : keep.username ? pw.input : user).focus();
+  }
+
+  function renderSignup() {
+    const owner = !st.hasOwner;
+    heading.textContent = owner ? "Create the owner account" : "Create your account";
+    lead.textContent = owner
+      ? "The owner manages people, devices and settings. Paste the setup code printed in the terminal where VESYRA is running."
+      : "You need an invite code from the owner or an admin of this VESYRA.";
+    const code = h("input", { class: "code-input", maxlength: 16, autocomplete: "off", autocapitalize: "characters", spellcheck: "false", required: true, value: AUTH.codes.invite || AUTH.codes.setup || "", placeholder: "XXXXXXXXXXXX", "aria-label": owner ? "Setup code" : "Invite code" });
+    const name = h("input", { autocomplete: "name", maxlength: 48, placeholder: "Athul", "aria-label": "Display name" });
+    const user = h("input", { autocomplete: "username", autocapitalize: "none", spellcheck: "false", maxlength: 32, required: true, pattern: "[a-z0-9][a-z0-9._\\-]{2,31}", placeholder: "lowercase, 3 to 32", "aria-label": "Username" });
+    user.addEventListener("input", () => { const v = user.value.toLowerCase().replace(/[^a-z0-9._-]/g, ""); if (v !== user.value) user.value = v; });
+    const pw = passwordField("Password", { autocomplete: "new-password", min: st.minLength || 12, meter: true });
+    const pw2 = passwordField("Confirm password", { autocomplete: "new-password" });
+    const btn = h("button", { class: "btn accent block", type: "submit" }, owner ? "Create owner account" : "Create account");
+    const form = h("form", { class: "auth-form", onsubmit: async (e) => {
+      e.preventDefault();
+      err.textContent = "";
+      if (pw.input.value !== pw2.input.value) { err.textContent = "The passwords don't match."; pw2.input.focus(); return; }
+      busy(btn, true, "Creating...");
+      try {
+        await authPost("/api/auth/signup", { code: code.value, displayName: name.value, username: user.value, password: pw.input.value });
+        enterApp();
+      } catch (e2) {
+        err.textContent = e2.message;
+        busy(btn, false, owner ? "Create owner account" : "Create account");
+      }
+    } },
+      h("label", { class: "field" }, h("span", { text: owner ? "Setup code" : "Invite code" }), code),
+      h("div", { class: "grid2" },
+        h("label", { class: "field" }, h("span", { text: "Your name" }), name),
+        h("label", { class: "field" }, h("span", { text: "Username" }), user)),
+      pw.el, pw2.el, err, btn,
+      h("p", { class: "caption", text: owner ? "Lost the code? Run `vesyra setup-code` on that computer." : "Already have an account? Use Sign in." }));
+    cardBody.replaceChildren(form);
+    (code.value ? name : code).focus();
+  }
+
+  function renderReset() {
+    heading.textContent = "Reset your password";
+    lead.textContent = "On the computer running VESYRA, run `vesyra reset-password <username>` and paste the code here. A reset also turns off two-step sign-in.";
+    const user = h("input", { autocomplete: "username", autocapitalize: "none", spellcheck: "false", maxlength: 32, required: true, "aria-label": "Username" });
+    const code = h("input", { class: "code-input", maxlength: 16, required: true, value: AUTH.codes.reset || "", placeholder: "XXXXXXXXXXXX", "aria-label": "Reset code" });
+    const pw = passwordField("New password", { autocomplete: "new-password", min: st.minLength || 12, meter: true });
+    const btn = h("button", { class: "btn accent block", type: "submit" }, "Set password and sign in");
+    const form = h("form", { class: "auth-form", onsubmit: async (e) => {
+      e.preventDefault();
+      busy(btn, true, "Saving...");
+      err.textContent = "";
+      try {
+        await authPost("/api/auth/reset", { username: user.value, code: code.value, password: pw.input.value });
+        enterApp();
+      } catch (e2) { err.textContent = e2.message; busy(btn, false, "Set password and sign in"); }
+    } },
+      h("label", { class: "field" }, h("span", { text: "Username" }), user),
+      h("label", { class: "field" }, h("span", { text: "Reset code" }), code),
+      pw.el, err, btn,
+      h("button", { type: "button", class: "linkish", onclick: () => { AUTH.tab = "signin"; render(); } }, "Back to sign in"));
+    cardBody.replaceChildren(form);
+    user.focus();
+  }
+
+  function renderPairForm() {
+    heading.textContent = "Pair this device";
+    lead.textContent = "No account needed. Enter the code printed by `vesyra` in the terminal, or scan its QR code. Codes work once and expire in minutes.";
+    const code = h("input", { class: "code-input", maxlength: 14, autocomplete: "one-time-code", inputmode: "text", "aria-label": "Pairing code", value: S.pairCode || "", placeholder: "XXXXXXXXXX" });
+    const name = h("input", { value: deviceName(), maxlength: 48, "aria-label": "Device name" });
+    const btn = h("button", { class: "btn accent block", type: "submit" }, "Pair this device");
+    const form = h("form", { class: "auth-form", onsubmit: async (e) => {
+      e.preventDefault();
+      busy(btn, true, "Pairing...");
+      err.textContent = "";
+      try {
+        await authPost("/api/pair", { code: code.value, name: name.value });
+        enterApp();
+      } catch (e2) { err.textContent = e2.message; busy(btn, false, "Pair this device"); }
+    } },
+      h("label", { class: "field" }, h("span", { text: "Pairing code" }), code),
+      h("label", { class: "field" }, h("span", { text: "Name this device" }), name),
+      err, btn,
+      h("p", { class: "caption", text: "Lost the code? Run `vesyra pair` on the computer running VESYRA." }));
+    cardBody.replaceChildren(form);
+    if (S.pairCode) form.requestSubmit(); else code.focus();
+  }
+
+  const secure = location.protocol === "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  const pf = (state, title, detail) => h("div", { class: "pf-row" }, h("span", { class: `pf-mark ${state}`, "aria-label": state === "ok" ? "Done" : state === "warn" ? "Check" : "To do" }), h("b", { text: title }), h("small", { text: detail }));
+  const side = h("aside", { class: "auth-side on-photo", "aria-label": "Status" },
+    h("div", { class: "brand-block" },
+      wordmarkEl("xl"),
+      h("p", { class: "lede", text: "Virtual Execution, Security & Yield Routing Assistant. Every coding agent on this computer, metered and approved from one place." })),
+    h("div", { class: "preflight" },
+      h("h2", { text: "Pre-flight" }),
+      pf("ok", "VESYRA is answering", st.version ? `Version ${st.version} on ${location.host}` : location.host),
+      secure
+        ? pf("ok", location.protocol === "https:" ? "Encrypted connection" : "Local connection", location.protocol === "https:" ? "HTTPS. Your session cookie never travels in clear text." : "This page is served from this computer only.")
+        : pf("warn", "Unencrypted network link", "Restart with `vesyra --lan --tls`, or use Tailscale, before signing in from another device."),
+      st.hasOwner
+        ? pf("ok", "Owner account exists", "New people join with an invite code from the owner or an admin.")
+        : pf("", "Owner account not created", "Use the setup code printed in the terminal, under Create account."),
+      pf("ok", "Locked-down sessions", "Passwords are hashed with scrypt. Repeated failures lock sign-in for 15 minutes. Two-step codes are supported.")),
+    h("div", {},
+      h("p", { class: "fine", text: "Nothing on this page leaves your computer. VESYRA has no cloud account." }),
+      h("p", { class: "photo-credit", text: { flight: "Photo: Quentin Krattiger, Pexels", switch: "Photo: Pixabay, Pexels", note: "Photo: Pixabay, Pexels" }[P.skin] || "" })));
+  const card = h("div", { class: "auth-card" },
+    h("div", { class: "brand mobile-only" }, wordmarkEl("lg")),
+    tabBar, h("div", { class: "stack" }, heading, lead), cardBody);
+  app.replaceChildren(h("div", { class: "auth" }, side, h("main", { class: "auth-main" }, card)));
+  if (message) err.dataset.keep = "1";
+  render();
 }
 
 // ------------------------------------------------------------------ shell
@@ -467,35 +771,62 @@ function openDrawer(el, cls) {
   document.body.append(h("div", { class: "scrim", onclick: closeDrawers }));
 }
 
+function threadGroups(threads, waitingIn) {
+  const statusOf = (t) => (waitingIn.has(t.id) ? "waiting" : t.status);
+  if (P.grouping === "project") {
+    const by = new Map();
+    for (const t of threads) {
+      const key = t.projectRoot || t.baseCwd || t.cwd;
+      if (!by.has(key)) by.set(key, []);
+      by.get(key).push(t);
+    }
+    return [...by.entries()].map(([root, list]) => ({ label: root.split(/[\\/]/).filter(Boolean).pop() || root, title: root, list }));
+  }
+  if (P.grouping === "status") {
+    const order = [["waiting", "Needs you"], ["running", "Working"], ["error", "Failed"], ["idle", "Idle"]];
+    return order.map(([st, label]) => ({ label, list: threads.filter((t) => (st === "idle" ? !["waiting", "running", "error"].includes(statusOf(t)) : statusOf(t) === st)) })).filter((g) => g.list.length);
+  }
+  return [{ label: null, list: threads }];
+}
+
 function renderSide() {
   if (!els.side) return;
   const threads = [...S.threads.values()].filter((t) => !t.archived).sort((a, b) => b.updatedAt - a.updatedAt);
   const waitingIn = new Set([...S.approvals.values()].map((a) => a.threadId));
+  const item = (t) => {
+    const status = waitingIn.has(t.id) ? "waiting" : t.status;
+    const tok = t.totals.input + t.totals.output + t.totals.cacheRead;
+    return h("button", {
+      class: "thread-item", "data-status": status, "aria-current": t.id === S.current ? "true" : "false",
+      onclick: () => { openThread(t.id); closeDrawers(); },
+    },
+      h("span", { class: `dot ${status}`, title: status }),
+      h("span", { class: "t-title", text: t.title }),
+      P.threadCost ? h("span", { class: "t-cost", text: t.totals.costUsd ? fmt.usd(t.totals.costUsd) : tok ? fmt.n(tok) : "" }) : h("span"),
+      P.threadSub || status === "waiting" ? h("span", { class: "t-sub", text: status === "waiting" ? `Needs you · ${providerName(t.provider)}` : `${providerName(t.provider)} · ${modeLabel(t.mode)}${status === "running" ? " · working" : ""}` }) : null,
+    );
+  };
+  const groups = threadGroups(threads, waitingIn);
+  const initials = (S.user?.displayName || S.device?.name || "?").split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
   els.side.replaceChildren(
     h("div", { class: "side-head" },
       h("div", { class: "brand" }, wordmarkEl()),
       h("button", { class: "btn ghost sm mobile-only", onclick: closeDrawers, "aria-label": "Close" }, "Close"),
     ),
     h("div", { class: "side-actions" },
-      full() ? h("button", { class: "btn primary", onclick: newThreadDialog }, "New thread") : h("div", { class: "chip amber", text: S.device?.scope === "approve" ? "Approve-only device" : "View-only device" }),
+      full() ? h("button", { class: "btn primary", onclick: newThreadDialog }, "New thread") : h("div", { class: "chip amber", text: S.device?.scope === "approve" ? "Approvals only" : "View only" }),
     ),
-    h("nav", { class: "thread-list" },
-      threads.length ? threads.map((t) => {
-        const status = waitingIn.has(t.id) ? "waiting" : t.status;
-        return h("button", {
-          class: "thread-item", "aria-current": t.id === S.current ? "true" : "false",
-          onclick: () => { openThread(t.id); closeDrawers(); },
-        },
-          h("span", { class: `dot ${status}`, title: status }),
-          h("span", { class: "t-title", text: t.title }),
-          h("span", { class: "t-cost", text: t.totals.costUsd ? fmt.usd(t.totals.costUsd) : fmt.n(t.totals.input + t.totals.output + t.totals.cacheRead) }),
-          h("span", { class: "t-sub", text: `${providerName(t.provider)} · ${modeLabel(t.mode)}${status === "waiting" ? " · needs you" : status === "running" ? " · working" : ""}` }),
-        );
-      }) : h("p", { class: "caption", style: { padding: "8px" }, text: "No threads yet." }),
+    h("nav", { class: "thread-list", "aria-label": "Threads" },
+      threads.length
+        ? groups.map((g) => [g.label ? h("div", { class: "t-group", title: g.title || g.label }, h("span", { text: g.label }), h("span", { text: String(g.list.length) })) : null, g.list.map(item)])
+        : h("p", { class: "caption", style: { padding: "8px" }, text: full() ? "No threads yet. Start one in any folder." : "No threads yet." }),
     ),
     h("div", { class: "side-foot" },
-      h("span", {}, S.today ? `Today ${fmt.usd(S.today.costUsd)}` : ""),
-      h("button", { class: "btn ghost sm", onclick: settingsDialog }, "Settings"),
+      h("button", { class: "btn ghost sm who-chip", title: S.user ? `Signed in as ${S.user.username} (${S.user.role})` : `Paired device: ${S.device?.name}`, onclick: () => settingsDialog(S.user ? "Account" : "Devices") },
+        h("b", { text: initials }), h("span", { text: S.user ? S.user.displayName : S.device?.name || "" })),
+      h("span", { class: "row" },
+        h("span", { class: "num", title: "Spend today", text: S.today ? fmt.usd(S.today.costUsd) : "" }),
+        h("button", { class: "btn ghost sm", onclick: settingsDialog }, "Settings")),
     ),
   );
 }
@@ -525,7 +856,7 @@ function renderMain() {
 function renderEmpty() {
   const avail = S.providers.filter((p) => p.available);
   els.feedInner.replaceChildren(h("div", { class: "empty" },
-    wordmarkEl("lg"),
+    h("div", { class: "hero-photo on-photo", "aria-hidden": "true" }, wordmarkEl("xl")),
     h("h2", { text: "Run every agent from one place, for fewer tokens." }),
     h("p", { text: avail.length ? `Found ${avail.map((p) => p.name).join(", ")}. Start a thread in any folder. Every message is slimmed before it is sent, every token is metered, and risky actions wait for your approval here or on your phone.` : "No agents found on this computer yet. Install Claude Code or Codex, sign in, then start a thread." }),
     full() ? h("button", { class: "btn primary", onclick: newThreadDialog }, "New thread") : null,
@@ -732,8 +1063,9 @@ function renderApprovals() {
   const list = [...S.approvals.values()].filter((a) => a.threadId === S.current);
   const others = [...S.approvals.values()].filter((a) => a.threadId !== S.current);
   els.approvals.replaceChildren(
-    ...list.map((a) => h("section", { class: "approval", "aria-label": "Approval needed" },
-      h("div", { class: "approval-head" }, h("strong", { text: a.kind === "bash" ? `${a.tool} wants to run` : a.kind === "write" ? `${a.tool} wants to change` : a.kind === "read" ? `${a.tool} wants to read` : `${a.tool} needs approval` }), h("span", { class: "num", "data-exp": a.expiresAt })),
+    ...list.map((a) => h("section", { class: "approval", "aria-label": skin().approval },
+      h("div", { class: "approval-head" }, h("span", { class: "approval-kicker", text: skin().approval }), h("span", { class: "num", "data-exp": a.expiresAt })),
+      h("div", { class: "act", text: a.kind === "bash" ? `${a.tool} wants to run` : a.kind === "write" ? `${a.tool} wants to change` : a.kind === "read" ? `${a.tool} wants to read` : `${a.tool} needs approval` }),
       h("code", { text: a.summary }),
       h("div", { class: "why", text: a.reason }),
       canApprove() ? h("div", { class: "approval-actions" },
@@ -741,14 +1073,15 @@ function renderApprovals() {
         h("button", { class: "btn go", onclick: () => act("approval.resolve", { id: a.id, decision: "allow" }) }, "Allow once"),
         h("button", { class: "btn", onclick: () => act("approval.resolve", { id: a.id, decision: "allow-thread" }), title: a.kind === "write" ? "Allow all edits inside this workspace for this thread" : "Allow this exact command again in this thread" }, a.kind === "write" ? "Allow edits in thread" : "Always in thread"),
       ) : h("div", { class: "caption", text: "This device can only view." }),
+      h("span", { class: "serial", "aria-hidden": "true", text: `No. VSR ${String(parseInt(String(a.id).replace(/[^0-9a-f]/gi, "").slice(0, 6) || "0", 16) % 1000000).padStart(6, "0")}` }),
     )),
-    others.length ? h("button", { class: "approval btn", style: { justifyContent: "flex-start" }, onclick: () => openThread(others[0].threadId) }, `${others.length} approval${others.length > 1 ? "s" : ""} waiting in other threads: ${others[0].threadTitle}`) : null,
+    others.length ? h("button", { class: "approval others", onclick: () => openThread(others[0].threadId) }, `${others.length} approval${others.length > 1 ? "s" : ""} waiting in other threads: ${others[0].threadTitle}`) : null,
   );
   clearInterval(approvalTick);
   if (S.approvals.size) {
     const tick = () => document.querySelectorAll("[data-exp]").forEach((el) => {
       const s = Math.max(0, Math.round((Number(el.dataset.exp) - Date.now()) / 1000));
-      el.textContent = `auto-deny in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+      el.textContent = skin().expires(`${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`);
     });
     tick();
     approvalTick = setInterval(tick, 1000);
@@ -777,7 +1110,7 @@ function renderComposer() {
     els.composer.replaceChildren(h("div", { class: "composer-inner caption", text: "This device is paired for approvals only. Pair with full access to send messages." }));
     return;
   }
-  const ta = h("textarea", { rows: 1, placeholder: window.matchMedia("(max-width: 520px)").matches ? "Message the agent" : "Message the agent. /help for commands", "aria-label": "Message" });
+  const ta = h("textarea", { rows: 1, placeholder: window.matchMedia("(max-width: 520px)").matches ? "Message the agent" : `Message the agent. ${P.sendKey === "mod" ? "Ctrl+Enter to send. " : ""}/help for commands`, "aria-label": "Message" });
   const meta = h("div", { class: "composer-meta" });
   const est = h("span", { text: "" });
   const slimToggle = h("input", { type: "checkbox", checked: S.settings.slim !== "off" });
@@ -791,7 +1124,7 @@ function renderComposer() {
   const preview = () => {
     clearTimeout(previewTimer);
     const text = ta.value;
-    if (!text.trim()) { est.textContent = ""; est.className = ""; return; }
+    if (!text.trim() || !P.estimate) { est.textContent = ""; est.className = ""; return; }
     previewTimer = setTimeout(async () => {
       try {
         const fam = t.provider === "claude" ? "claude" : t.provider === "codex" ? "codex" : "default";
@@ -811,7 +1144,10 @@ function renderComposer() {
   };
   ta.addEventListener("input", () => { autosize(); preview(); });
   ta.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && window.matchMedia("(pointer: fine)").matches) {
+    if (e.key !== "Enter" || e.isComposing) return;
+    const mod = e.ctrlKey || e.metaKey;
+    const send = P.sendKey === "mod" ? mod : !e.shiftKey && !mod && window.matchMedia("(pointer: fine)").matches;
+    if (send) {
       e.preventDefault();
       form.requestSubmit();
     }
@@ -867,9 +1203,33 @@ const W = {
     const today = S.today || { costUsd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, savedSlim: 0, savedCache: 0, turns: 0 };
     const budget = S.settings.dailyBudgetUsd;
     const bud = budget ? Math.min(1, today.costUsd / budget) : 0;
+    if (P.skin === "flight" && budget) {
+      // Flight Deck reads spend off a dial: a 240 degree arc with quarter ticks.
+      const NS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(NS, "svg");
+      svg.setAttribute("viewBox", "0 0 200 145");
+      svg.setAttribute("aria-hidden", "true");
+      const R = 80, cx = 100, cy = 95, a0 = 150, sweep = 240;
+      const pt = (deg, r = R) => [cx + r * Math.cos((deg * Math.PI) / 180), cy + r * Math.sin((deg * Math.PI) / 180)];
+      const arc = (from, to) => { const [x1, y1] = pt(from); const [x2, y2] = pt(to); return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${R} ${R} 0 ${to - from > 180 ? 1 : 0} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`; };
+      const path = (d, cls, w) => { const e = document.createElementNS(NS, "path"); e.setAttribute("d", d); e.setAttribute("class", cls); e.setAttribute("fill", "none"); e.setAttribute("stroke-width", String(w)); e.setAttribute("stroke-linecap", "butt"); return e; };
+      svg.append(path(arc(a0, a0 + sweep), "g-track", 12));
+      if (bud > 0) svg.append(path(arc(a0, a0 + Math.max(1.5, sweep * bud)), `g-fill ${bud > 0.95 ? "red" : bud > 0.8 ? "amber" : ""}`, 12));
+      for (let i = 0; i <= 4; i++) {
+        const deg = a0 + (sweep * i) / 4;
+        const [x1, y1] = pt(deg, R + 9);
+        const [x2, y2] = pt(deg, R + 15);
+        svg.append(path(`M ${x1.toFixed(2)} ${y1.toFixed(2)} L ${x2.toFixed(2)} ${y2.toFixed(2)}`, "g-tick", 2));
+      }
+      return h("div", { class: "stack" },
+        h("h3", { text: skin().today }),
+        h("div", { class: "gauge", role: "img", "aria-label": `${fmt.usd(today.costUsd)} of ${fmt.usd(budget)} daily budget` }, svg,
+          h("div", { class: "g-read" }, h("div", { class: "big", text: fmt.usd(today.costUsd) }), h("div", { class: "caption", text: `of ${fmt.usd(budget)} · ${fmt.pct(bud)}` }))),
+        h("div", { class: "caption" }, `${today.turns} turns · ${fmt.n(today.input + today.cacheRead + today.cacheWrite)} in · ${fmt.n(today.output)} out`));
+    }
     return h("div", { class: "stack" },
-      h("h3", { text: "Today" }),
-      h("div", { class: "big" }, fmt.usd(today.costUsd), h("small", { text: budget ? ` of $${budget}` : " spent" })),
+      h("h3", { text: skin().today }),
+      h("div", { class: "big" }, fmt.usd(today.costUsd), h("small", { text: budget ? ` of ${fmt.usd(budget)}` : "" })),
       budget ? h("div", { class: `bar ${bud > 0.95 ? "red" : bud > 0.8 ? "amber" : ""}` }, h("i", { style: { width: fmt.pct(bud) } })) : null,
       h("div", { class: "caption" }, `${today.turns} turns · ${fmt.n(today.input + today.cacheRead + today.cacheWrite)} in · ${fmt.n(today.output)} out`));
   },
@@ -1211,58 +1571,154 @@ const Engine = {
 
 // ------------------------------------------------------------------ customize
 
-const ACCENTS = [["lime", "#c6f45e"], ["sky", "#7cc7ff"], ["coral", "#ff8a73"], ["amber", "#ffc04d"], ["mint", "#6ee7b7"], ["mono", "#b9b2a5"]];
-
 function customizePane() {
   const wrap = h("div", { class: "stack" });
   const rerender = (feed) => { savePrefs(); renderTop(); renderMeter(); renderSide(); if (feed && S.current) openThread(S.current); paint(); };
-  const segOf = (value, opts, set, feed) => h("div", { class: "seg" }, opts.map(([v, l]) => h("button", { type: "button", "aria-pressed": value === v ? "true" : "false", onclick: () => { set(v); rerender(feed); } }, l)));
+  const segOf = (value, opts, set, feed) => h("div", { class: "seg" }, opts.map(([v, l, tip]) => h("button", { type: "button", title: tip, "aria-pressed": value === v ? "true" : "false", onclick: () => { set(v); rerender(feed); } }, l)));
   const check = (label, value, set, feed) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: value, onchange: (e) => { set(e.target.checked); rerender(feed); } }), label);
-  const section = (title, ...kids) => h("div", { class: "field" }, h("span", { text: title }), ...kids);
+  const field = (title, ...kids) => h("div", { class: "field" }, h("span", { text: title }), ...kids);
+  const group = (title, ...kids) => h("section", { class: "stack" }, h("h3", { class: "section-title", text: title }), ...kids);
+  const mode = resolvedMode();
+
   function paint() {
+    const accentButtons = ACCENTS.map(([id, label, dark, light]) => h("button", {
+      type: "button", class: `swatch ${id === "skin" ? "skin-default" : ""}`, title: label, "aria-label": `${label} accent`,
+      "aria-pressed": P.accent === id ? "true" : "false",
+      style: id === "skin" ? undefined : { background: id === "mono" ? "var(--ink)" : mode === "dark" ? dark : light },
+      onclick: () => { P.accent = id; rerender(); },
+    }));
+    const picker = h("input", { type: "color", value: P.accentCustom, "aria-label": "Custom accent colour", title: "Custom colour",
+      oninput: (e) => { P.accentCustom = e.target.value; P.accent = "custom"; savePrefs(); },
+      onchange: () => rerender() });
+    const curSel = h("select", { "aria-label": "Currency", onchange: (e) => { const c = CURRENCIES.find(([k]) => k === e.target.value); P.currency = { code: c[0], rate: c[1] }; rerender(); } },
+      CURRENCIES.map(([code]) => h("option", { value: code, selected: P.currency.code === code }, code)));
+    const rate = h("input", { type: "number", min: "0.0001", step: "0.0001", value: P.currency.rate, "aria-label": "Rate per US dollar", disabled: P.currency.code === "USD",
+      onchange: (e) => { const v = Number(e.target.value); if (v > 0) { P.currency.rate = v; rerender(); } } });
+
     wrap.replaceChildren(
-      h("div", { class: "grid2" },
-        section("Theme", segOf(P.theme, [["system", "System"], ["dark", "Dark"], ["light", "Light"]], (v) => { P.theme = v; })),
-        section("Accent", h("div", { class: "swatches" }, ACCENTS.map(([id, hex]) => h("button", { type: "button", class: "swatch", title: id, "aria-label": `${id} accent`, "aria-pressed": P.accent === id ? "true" : "false", style: { background: hex }, onclick: () => { P.accent = id; rerender(); } })))),
-        section("Density", segOf(P.density, [["comfortable", "Comfortable"], ["compact", "Compact"]], (v) => { P.density = v; })),
-        section("Text size", segOf(P.font, [["s", "Small"], ["m", "Medium"], ["l", "Large"]], (v) => { P.font = v; })),
-        section("Conversation width", segOf(P.width, [["narrow", "Narrow"], ["normal", "Normal"], ["wide", "Wide"], ["full", "Full"]], (v) => { P.width = v; })),
-        section("Tool calls in the conversation", segOf(P.transcript.tools, [["collapsed", "Collapsed"], ["expanded", "Expanded"], ["hidden", "Hidden"]], (v) => { P.transcript.tools = v; }, true)),
-      ),
-      h("div", { class: "grid2" },
-        section("Layout (desktop)",
-          check("Show thread list", P.sidebar, (v) => { P.sidebar = v; }),
-          check("Show meter panel", P.meter, (v) => { P.meter = v; }),
-          check("Meter panel on the left", P.meterSide === "left", (v) => { P.meterSide = v ? "left" : "right"; })),
-        section("Header controls",
-          check("Mode switch (Plan, Ask, Auto-edit)", P.topbar.mode, (v) => { P.topbar.mode = v; }),
-          check("Agent picker", P.topbar.agent, (v) => { P.topbar.agent = v; }),
-          check("Auto-switch chip", P.topbar.auto, (v) => { P.topbar.auto = v; }),
-          check("Diff button", P.topbar.diff, (v) => { P.topbar.diff = v; })),
-        section("Conversation",
-          check("Token stats after each turn", P.transcript.turnStats, (v) => { P.transcript.turnStats = v; }, true),
-          check("Timestamps", P.transcript.timestamps, (v) => { P.transcript.timestamps = v; }, true),
-          check("Info notes (switches, handoffs, memory)", P.transcript.infoNotices, (v) => { P.transcript.infoNotices = v; }, true)),
-      ),
-      section("Meter widgets (shown in this order)",
+      group("Skin",
+        h("div", { class: "skins" }, Object.entries(SKINS).map(([id, k]) => {
+          const c = mode === "dark" ? k.dark : k.light;
+          return h("button", { type: "button", class: "skin-opt", "aria-pressed": P.skin === id ? "true" : "false", onclick: () => { P.skin = id; rerender(); } },
+            h("span", { class: "skin-swatch", "data-skin": id, "aria-hidden": "true" },
+              [c[1], c[0], c[2], c[3]].map((col) => h("i", { style: { background: col } }))),
+            h("strong", { text: k.name }), h("small", { text: k.desc }));
+        }))),
+      group("Colour",
+        h("div", { class: "grid2" },
+          field("Mode", segOf(P.theme, [["system", "System"], ["dark", "Dark"], ["light", "Light"]], (v) => { P.theme = v; })),
+          field("Contrast", segOf(P.contrast, [["normal", "Normal"], ["high", "High"]], (v) => { P.contrast = v; })),
+          field("Accent", h("div", { class: "swatches" }, accentButtons, h("label", { class: "row", title: "Pick any colour" }, picker, h("span", { class: "caption", text: P.accent === "custom" ? P.accentCustom.toUpperCase() : "Custom" })))),
+          field("Corners", segOf(P.corners, [["skin", "Skin"], ["sharp", "Sharp"], ["soft", "Soft"], ["round", "Round"]], (v) => { P.corners = v; })),
+        )),
+      group("Type",
+        h("div", { class: "grid2" },
+          field("Interface font", segOf(P.uiFont, [["skin", "Skin font", "B612, Overpass or Public Sans, per skin"], ["system", "System"], ["hyperlegible", "Hyperlegible", "Atkinson Hyperlegible, designed for low vision"]], (v) => { P.uiFont = v; })),
+          field("Text size", segOf(P.font, [["s", "S"], ["m", "M"], ["l", "L"], ["xl", "XL"]], (v) => { P.font = v; })),
+          field("Code size", segOf(P.codeSize, [["s", "S"], ["m", "M"], ["l", "L"]], (v) => { P.codeSize = v; })),
+          field("Numbers", segOf(P.numbers, [["compact", "Compact (12.4k)"], ["full", "Full (12,400)"]], (v) => { P.numbers = v; }, true)),
+        )),
+      group("Layout",
+        h("div", { class: "grid2" },
+          field("Density", segOf(P.density, [["compact", "Compact"], ["comfortable", "Comfortable"], ["spacious", "Spacious"]], (v) => { P.density = v; })),
+          field("Conversation width", segOf(P.width, [["narrow", "Narrow"], ["normal", "Normal"], ["wide", "Wide"], ["full", "Full"]], (v) => { P.width = v; })),
+          field("Messages", segOf(P.msgStyle, [["document", "Document"], ["bubbles", "Bubbles"]], (v) => { P.msgStyle = v; })),
+          field("Thread list width", segOf(P.sideWidth, [["narrow", "Narrow"], ["normal", "Normal"], ["wide", "Wide"]], (v) => { P.sideWidth = v; })),
+          field("Panels (desktop)",
+            check("Show thread list", P.sidebar, (v) => { P.sidebar = v; }),
+            check("Show meter panel", P.meter, (v) => { P.meter = v; }),
+            check("Meter panel on the left", P.meterSide === "left", (v) => { P.meterSide = v ? "left" : "right"; })),
+          field("Header controls",
+            check("Mode switch (Plan, Ask, Auto-edit)", P.topbar.mode, (v) => { P.topbar.mode = v; }),
+            check("Agent picker", P.topbar.agent, (v) => { P.topbar.agent = v; }),
+            check("Auto-switch chip", P.topbar.auto, (v) => { P.topbar.auto = v; }),
+            check("Diff button", P.topbar.diff, (v) => { P.topbar.diff = v; })),
+        )),
+      group("Threads and conversation",
+        h("div", { class: "grid2" },
+          field("Group threads by", segOf(P.grouping, [["recent", "Recent"], ["project", "Project"], ["status", "Status"]], (v) => { P.grouping = v; })),
+          field("Tool calls", segOf(P.transcript.tools, [["collapsed", "Collapsed"], ["expanded", "Expanded"], ["hidden", "Hidden"]], (v) => { P.transcript.tools = v; }, true)),
+          field("Thread list",
+            check("Cost next to each thread", P.threadCost, (v) => { P.threadCost = v; }),
+            check("Agent and mode under each title", P.threadSub, (v) => { P.threadSub = v; })),
+          field("Conversation",
+            check("Token stats after each turn", P.transcript.turnStats, (v) => { P.transcript.turnStats = v; }, true),
+            check("Timestamps", P.transcript.timestamps, (v) => { P.transcript.timestamps = v; }, true),
+            check("Info notes (switches, handoffs, memory)", P.transcript.infoNotices, (v) => { P.transcript.infoNotices = v; }, true)),
+          field("Send with", segOf(P.sendKey, [["enter", "Enter", "Shift+Enter for a new line"], ["mod", "Ctrl/Cmd+Enter", "Enter adds a new line"]], (v) => { P.sendKey = v; })),
+          field("Composer", check("Live token estimate while typing", P.estimate, (v) => { P.estimate = v; })),
+        )),
+      group("Money",
+        h("div", { class: "grid2" },
+          field("Show costs in", curSel),
+          field(P.currency.code === "USD" ? "Rate" : `${P.currency.code} per US dollar`, rate,
+            h("small", { text: P.currency.code === "USD" ? "Agents bill in US dollars." : "Budgets stay in US dollars. Edit the rate to match today's." })),
+        )),
+      group("Alerts and motion",
+        h("div", { class: "grid2" },
+          field("Approvals",
+            h("div", { class: "row" }, check("Play a chime", P.sound, (v) => { P.sound = v; if (v) chime(); }), P.sound ? h("button", { type: "button", class: "btn ghost sm", onclick: chime }, "Test") : null),
+            "Notification" in window
+              ? Notification.permission === "granted"
+                ? h("small", { text: "Desktop notifications are on for this browser." })
+                : h("button", { type: "button", class: "btn sm", onclick: async () => { const p = await Notification.requestPermission(); toast(p === "granted" ? "Notifications on" : "Notifications blocked by the browser"); paint(); } }, "Turn on desktop notifications")
+              : null),
+          field("Motion", segOf(P.motion, [["system", "System"], ["reduce", "Reduce"], ["full", "Full"]], (v) => { P.motion = v; })),
+        )),
+      group("Meter widgets",
+        h("p", { class: "caption", text: "Shown in this order." }),
         h("div", { class: "list" }, P.widgets.map((w, i) => h("div", { class: "widget-row" },
           h("input", { type: "checkbox", checked: w.on, "aria-label": `Show ${WIDGETS[w.id]}`, onchange: (e) => { w.on = e.target.checked; rerender(); } }),
           h("span", { text: WIDGETS[w.id] }),
           h("span", { class: "row" },
             h("button", { class: "btn ghost sm", disabled: i === 0, "aria-label": "Move up", onclick: () => { [P.widgets[i - 1], P.widgets[i]] = [P.widgets[i], P.widgets[i - 1]]; rerender(); } }, "↑"),
             h("button", { class: "btn ghost sm", disabled: i === P.widgets.length - 1, "aria-label": "Move down", onclick: () => { [P.widgets[i + 1], P.widgets[i]] = [P.widgets[i], P.widgets[i + 1]]; rerender(); } }, "↓")))))),
-      h("div", { class: "row" },
-        h("span", { class: "caption", style: { marginRight: "auto" }, text: "Saved on this device. Each phone or computer can have its own layout." }),
-        h("button", { class: "btn ghost", onclick: () => { const bm = P.browserModel; P = { ...structuredClone(DEFAULT_PREFS), browserModel: bm }; rerender(true); } }, "Reset to defaults")),
+      h("div", { class: "panel" },
+        S.user
+          ? check(`Sync these settings to ${S.user.displayName}'s account`, P.sync, (v) => { P.sync = v; })
+          : h("p", { class: "caption", text: "Saved on this device. Sign in with an account to carry them to your other devices." }),
+        h("div", { class: "row" },
+          h("button", { class: "btn sm", type: "button", onclick: exportPrefs }, "Export"),
+          h("button", { class: "btn sm", type: "button", onclick: () => importPrefs(() => rerender(true)) }, "Import"),
+          h("button", { class: "btn ghost sm", type: "button", style: { marginLeft: "auto" }, onclick: () => { const keep = Object.fromEntries(LOCAL_ONLY.map((k) => [k, P[k]])); P = mergePrefs(keep); rerender(true); } }, "Reset to defaults"))),
     );
   }
   paint();
   return wrap;
 }
 
+function exportPrefs() {
+  const blob = new Blob([JSON.stringify(syncablePrefs(), null, 2)], { type: "application/json" });
+  const a = h("a", { href: URL.createObjectURL(blob), download: "vesyra-preferences.json" });
+  document.body.append(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+function importPrefs(done) {
+  const input = h("input", { type: "file", accept: "application/json,.json", hidden: true });
+  input.addEventListener("change", async () => {
+    try {
+      const file = input.files?.[0];
+      if (!file || file.size > 64_000) throw new Error("Pick a VESYRA preferences file under 64 KB.");
+      const data = JSON.parse(await file.text());
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("That file isn't a preferences export.");
+      const keep = Object.fromEntries(LOCAL_ONLY.map((k) => [k, P[k]]));
+      P = mergePrefs({ ...data, ...keep });
+      done();
+      toast("Preferences imported");
+    } catch (e) { toast(e.message || "Import failed"); }
+    input.remove();
+  });
+  document.body.append(input);
+  input.click();
+}
+
 function settingsDialog(initial) {
   closeDrawers();
-  const tabs = ["Customize", "Savings", "Auto-switch", "Local model", "Devices", "Usage", "Audit"].filter((x) => full() || x === "Usage" || x === "Customize" || x === "Local model");
+  const tabs = [
+    ["Customize", true], ["Account", !!S.user], ["People", isManager()], ["Savings", full()], ["Auto-switch", full()],
+    ["Local model", true], ["Devices", full()], ["Usage", true], ["Audit", isManager()],
+  ].filter(([, on]) => on).map(([x]) => x);
   let active = tabs.includes(initial) ? initial : tabs[0];
   const body = h("div", { class: "stack" });
   const tabBar = h("div", { class: "tabs", role: "tablist" });
@@ -1271,6 +1727,8 @@ function settingsDialog(initial) {
     body.replaceChildren(h("p", { class: "caption", text: "Loading..." }));
     try {
       if (active === "Customize") body.replaceChildren(customizePane());
+      if (active === "Account") body.replaceChildren(await accountPane());
+      if (active === "People") body.replaceChildren(await peoplePane());
       if (active === "Savings") body.replaceChildren(savingsPane());
       if (active === "Auto-switch") body.replaceChildren(routingPane());
       if (active === "Local model") body.replaceChildren(await localPane());
@@ -1282,8 +1740,8 @@ function settingsDialog(initial) {
     }
   };
   const d = dialog("Settings", [tabBar, body], [
-    h("span", { class: "caption", style: { marginRight: "auto" }, text: `VESYRA ${S.version} · ${S.device?.name} (${S.device?.scope})` }),
-    h("button", { class: "btn ghost", onclick: async () => { await fetch("/api/logout", { method: "POST" }); location.reload(); } }, "Sign out this device"),
+    h("span", { class: "caption", style: { marginRight: "auto" }, text: S.user ? `VESYRA ${S.version} · ${S.user.username} (${S.user.role}) on ${S.device?.name}` : `VESYRA ${S.version} · ${S.device?.name} (${S.device?.scope})` }),
+    h("button", { class: "btn ghost", onclick: async () => { await fetch("/api/logout", { method: "POST" }); location.reload(); } }, S.user ? "Sign out" : "Unpair this device"),
   ], { wide: true });
   void d;
   renderTabs();
@@ -1548,10 +2006,159 @@ function browserSection() {
   return box;
 }
 
+const ROLE_INFO = {
+  owner: "Everything, including people and devices. There is one owner.",
+  admin: "Everything, including inviting and removing people.",
+  member: "Runs agents and changes settings. Can't manage people.",
+  approver: "Answers approvals only. Good for a phone.",
+  viewer: "Watches threads and spend. Can't act.",
+};
+
+async function accountPane() {
+  const a = await req("account.get");
+  const u = a.user;
+  const wrap = h("div", { class: "stack" });
+  const name = h("input", { value: u.displayName, maxlength: 48, "aria-label": "Display name" });
+  const cur = passwordField("Current password");
+  const next = passwordField("New password", { autocomplete: "new-password", min: a.minLength, meter: true });
+  const pwMsg = h("div", { class: "err", role: "alert" });
+  const tfa = h("div", { class: "stack" });
+
+  const paintTfa = (state = u.twoFactor ? "on" : "off", extra) => {
+    if (state === "on") {
+      const pw = passwordField("Password to turn it off");
+      tfa.replaceChildren(
+        h("p", { class: "notice ok", text: "Two-step sign-in is on. You'll enter a code from your authenticator app after your password." }),
+        h("div", { class: "row" }, h("div", { class: "grow" }, pw.el), h("button", { class: "btn danger", style: { alignSelf: "end" }, onclick: async () => {
+          try { await req("account.totp.disable", { password: pw.input.value }); u.twoFactor = false; toast("Two-step sign-in is off"); paintTfa("off"); } catch (e) { toast(e.message); }
+        } }, "Turn off")));
+    } else if (state === "setup") {
+      const code = h("input", { class: "code-input", inputmode: "numeric", maxlength: 6, placeholder: "123456", "aria-label": "Code from the app" });
+      tfa.replaceChildren(
+        h("p", { text: "Scan this with an authenticator app (1Password, Google Authenticator, Aegis, Microsoft Authenticator), then enter the code it shows." }),
+        h("div", { class: "row", style: { alignItems: "flex-start", gap: "18px" } },
+          h("img", { class: "qr", src: extra.qr, alt: "Authenticator QR code" }),
+          h("div", { class: "stack grow" },
+            h("div", { class: "field" }, h("span", { text: "Or type this key" }), h("code", { class: "mono", style: { wordBreak: "break-all" }, text: extra.secret.replace(/(.{4})/g, "$1 ").trim() })),
+            h("label", { class: "field" }, h("span", { text: "Code from the app" }), code),
+            h("div", { class: "row" },
+              h("button", { class: "btn accent", onclick: async () => {
+                try {
+                  const r = await req("account.totp.enable", { code: code.value });
+                  u.twoFactor = true;
+                  paintTfa("codes", r);
+                } catch (e) { toast(e.message); }
+              } }, "Turn on"),
+              h("button", { class: "btn ghost", onclick: () => paintTfa("off") }, "Cancel")))));
+      code.focus();
+    } else if (state === "codes") {
+      tfa.replaceChildren(
+        h("p", { class: "notice ok", text: "Two-step sign-in is on." }),
+        h("p", { text: "Save these recovery codes somewhere safe. Each works once if you lose your phone. They won't be shown again." }),
+        h("div", { class: "recovery" }, extra.recovery.map((c) => h("span", { text: c }))),
+        h("div", { class: "row" },
+          h("button", { class: "btn", onclick: async () => { try { await navigator.clipboard.writeText(extra.recovery.join("\n")); toast("Copied"); } catch { toast("Copy blocked. Select and copy them instead."); } } }, "Copy codes"),
+          h("button", { class: "btn ghost", onclick: () => paintTfa("on") }, "I've saved them")));
+    } else {
+      tfa.replaceChildren(
+        h("p", { class: "caption", text: "Add a code from your phone to every sign-in, so a leaked password alone isn't enough." }),
+        h("div", { class: "row" }, h("button", { class: "btn", onclick: async () => { try { paintTfa("setup", await req("account.totp.begin")); } catch (e) { toast(e.message); } } }, "Set up two-step sign-in")));
+    }
+  };
+  paintTfa();
+
+  wrap.append(
+    h("section", { class: "stack" },
+      h("h3", { class: "section-title", text: "Profile" }),
+      h("div", { class: "grid2" },
+        h("div", { class: "field" }, h("span", { text: "Username" }), h("input", { value: u.username, disabled: true })),
+        h("label", { class: "field" }, h("span", { text: "Display name" }), h("div", { class: "row" }, h("div", { class: "grow" }, name), h("button", { class: "btn", onclick: async () => {
+          try { const r = await req("account.profile", { displayName: name.value }); S.user = { ...S.user, ...r }; renderSide(); toast("Saved"); } catch (e) { toast(e.message); }
+        } }, "Save")))),
+      h("p", { class: "caption", text: `Role: ${u.role}. ${ROLE_INFO[u.role] || ""} Member since ${new Date(u.createdAt).toLocaleDateString()}.` })),
+    h("section", { class: "stack" },
+      h("h3", { class: "section-title", text: "Password" }),
+      h("div", { class: "grid2" }, cur.el, next.el),
+      pwMsg,
+      h("div", { class: "row" },
+        h("button", { class: "btn", onclick: async () => {
+          pwMsg.textContent = "";
+          try {
+            const r = await req("account.password", { current: cur.input.value, next: next.input.value });
+            cur.input.value = ""; next.input.value = "";
+            toast(r.signedOut ? `Password changed. Signed out ${r.signedOut} other session${r.signedOut === 1 ? "" : "s"}.` : "Password changed");
+          } catch (e) { pwMsg.textContent = e.message; }
+        } }, "Change password"),
+        h("span", { class: "caption", text: "Changing it signs out your other sessions." }))),
+    h("section", { class: "stack" }, h("h3", { class: "section-title", text: "Two-step sign-in" }), tfa),
+  );
+  return wrap;
+}
+
+async function peoplePane() {
+  const wrap = h("div", { class: "stack" });
+  const inviteOut = h("div", { class: "stack" });
+  const roleHint = h("small", { text: ROLE_INFO.member });
+  const roleSel = h("select", { "aria-label": "Role for the invite", onchange: () => { roleHint.textContent = ROLE_INFO[roleSel.value]; } },
+    ["member", "approver", "viewer", ...(S.user?.role === "owner" || !S.user ? ["admin"] : [])].map((r) => h("option", { value: r }, `${r[0].toUpperCase()}${r.slice(1)}`)));
+  const label = h("input", { maxlength: 48, placeholder: "Who is it for? (optional)", "aria-label": "Invite label" });
+  const paint = async () => {
+    const d = await req("people.list");
+    const me = d.me;
+    wrap.replaceChildren(
+      h("section", { class: "stack" },
+        h("h3", { class: "section-title", text: "Invite someone" }),
+        h("p", { class: "caption", text: "Accounts need an invite. The code works once and expires in 7 days. Their devices get the access of the role you pick." }),
+        h("div", { class: "grid2" }, h("label", { class: "field" }, h("span", { text: "Role" }), roleSel, roleHint), h("label", { class: "field" }, h("span", { text: "Label" }), label)),
+        h("div", { class: "row" }, h("button", { class: "btn accent", onclick: async () => {
+          try {
+            const r = await req("people.invite", { role: roleSel.value, label: label.value });
+            inviteOut.replaceChildren(h("div", { class: "panel" },
+              h("div", { class: "row", style: { alignItems: "flex-start", gap: "18px" } },
+                h("img", { class: "qr", src: r.qr, alt: "Invite QR code" }),
+                h("div", { class: "stack grow" },
+                  h("div", { class: "field" }, h("span", { text: "Invite code" }), h("div", { class: "code-input mono", style: { padding: "14px", border: "1px solid var(--line-2)", borderRadius: "var(--radius-sm)" }, text: r.code })),
+                  h("div", { class: "field" }, h("span", { text: "Link" }), h("code", { class: "mono", style: { wordBreak: "break-all", fontSize: "12px" }, text: r.url })),
+                  h("div", { class: "row" }, h("button", { class: "btn sm", onclick: async () => { try { await navigator.clipboard.writeText(r.url); toast("Link copied"); } catch { toast("Copy blocked"); } } }, "Copy link")),
+                  h("p", { class: "caption", text: `${r.role} · expires ${new Date(r.expiresAt).toLocaleString()}. Shown once.` })))));
+            label.value = "";
+            void paintLists();
+          } catch (e) { toast(e.message); }
+        } }, "Create invite")),
+        inviteOut),
+      lists,
+    );
+    renderLists(d, me);
+  };
+  const lists = h("div", { class: "stack" });
+  const paintLists = async () => { const d = await req("people.list"); renderLists(d, d.me); };
+  const renderLists = (d, me) => {
+    lists.replaceChildren(
+      h("h3", { class: "section-title", text: `People (${d.users.length})` }),
+      h("div", { class: "list" }, d.users.map((u) => h("div", { class: "list-item" },
+        h("span", {}, `${u.displayName} `, h("small", { text: `@${u.username} · ${u.role}${u.twoFactor ? " · two-step on" : ""} · ${u.lastLoginAt ? "last sign-in " + fmt.ago(u.lastLoginAt) : "never signed in"}${u.id === me ? " · you" : ""}` })),
+        u.role === "owner" || u.id === me ? h("span", { class: "chip", text: u.role }) : h("span", { class: "row" },
+          h("select", { "aria-label": `Role for ${u.username}`, onchange: async (e) => { try { await req("people.role", { id: u.id, role: e.target.value }); toast("Role updated"); } catch (err) { toast(err.message); e.target.value = u.role; } } },
+            ["admin", "member", "approver", "viewer"].map((r) => h("option", { value: r, selected: r === u.role }, r))),
+          h("button", { class: "btn danger sm", onclick: async () => {
+            if (!confirm(`Remove ${u.username}? Their devices are signed out immediately.`)) return;
+            try { await req("people.remove", { id: u.id }); toast("Removed"); void paintLists(); } catch (e) { toast(e.message); }
+          } }, "Remove"))))),
+      d.invites.length ? h("h3", { class: "section-title", text: "Open invites" }) : null,
+      d.invites.length ? h("div", { class: "list" }, d.invites.map((i) => h("div", { class: "list-item" },
+        h("span", {}, i.label, h("small", { text: `${i.role} · by ${i.createdBy} · expires ${new Date(i.expiresAt).toLocaleDateString()}` })),
+        h("button", { class: "btn ghost sm", onclick: async () => { await act("people.invite.revoke", { id: i.id }, "Invite cancelled"); void paintLists(); } }, "Cancel")))) : null,
+    );
+  };
+  await paint();
+  return wrap;
+}
+
 async function devicesPane() {
   const list = await req("devices.list");
   const pairBox = h("div", { class: "stack" });
-  const scopeSel = h("select", {}, [["approve", "Approve only (recommended for phones)"], ["full", "Full access"], ["read", "View only"]].map(([v, l]) => h("option", { value: v }, l)));
+  const opts = [["approve", "Approve only (recommended for phones)"], ["full", "Full access"], ["read", "View only"]].filter(([v]) => !S.user || v !== "full" || S.device.scope === "full");
+  const scopeSel = h("select", { "aria-label": "Access for the new device" }, opts.map(([v, l]) => h("option", { value: v }, l)));
   const pair = h("button", { class: "btn primary", onclick: async () => {
     const r = await req("devices.pair", { scope: scopeSel.value, label: "phone" });
     pairBox.replaceChildren(
@@ -1560,17 +2167,18 @@ async function devicesPane() {
       h("div", { class: "caption", text: r.url }),
       r.urls.length ? null : h("p", { class: "notice warn", text: "VESYRA is listening on this computer only, so a phone can't reach it. Restart with `vesyra --lan --tls`, or put it behind Tailscale." }),
       r.insecureLan ? h("p", { class: "notice warn", text: "This link is plain HTTP on your network. Prefer `--tls` or Tailscale so your session cookie is encrypted." }) : null,
-      h("p", { class: "caption", text: "Single use. Expires in a few minutes." }),
+      h("p", { class: "caption", text: S.user ? `Single use, expires in a few minutes. The device signs in as ${S.user.username}.` : "Single use. Expires in a few minutes." }),
     );
   } }, "Pair a new device");
   const rows = list.map((d) => h("div", { class: "list-item" },
-    h("span", {}, d.name, h("small", { text: `${d.scope} · last seen ${fmt.ago(d.lastSeenAt)}${d.id === S.device.id ? " · this device" : ""}` })),
+    h("span", {}, d.name, h("small", { text: `${d.account ? "@" + d.account + " · " : "paired · "}${d.scope} · last seen ${fmt.ago(d.lastSeenAt)}${d.id === S.device.id ? " · this device" : ""}` })),
     h("span", { class: "row" },
-      d.id !== S.device.id ? h("select", { "aria-label": "Access", onchange: (e) => act("devices.scope", { id: d.id, scope: e.target.value }, "Updated") },
+      d.id !== S.device.id && isManager() && !d.account ? h("select", { "aria-label": "Access", onchange: (e) => act("devices.scope", { id: d.id, scope: e.target.value }, "Updated") },
         ["full", "approve", "read"].map((s) => h("option", { value: s, selected: s === d.scope }, s))) : null,
-      d.id !== S.device.id ? h("button", { class: "btn danger sm", onclick: async (e) => { await act("devices.revoke", { id: d.id }, "Revoked"); e.target.closest(".list-item").remove(); } }, "Revoke") : null,
+      d.id !== S.device.id ? h("button", { class: "btn danger sm", onclick: async (e) => { await act("devices.revoke", { id: d.id }, "Signed out"); e.target.closest(".list-item").remove(); } }, "Sign out") : null,
     )));
   return h("div", { class: "stack" },
+    h("p", { class: "caption", text: isManager() ? "Every browser and phone with access. Paired devices have no account; account devices follow their owner's role." : "Your signed-in browsers and phones." }),
     h("div", { class: "row" }, h("div", { class: "grow" }, scopeSel), pair),
     pairBox,
     h("div", { class: "list" }, rows),
@@ -1615,16 +2223,17 @@ async function auditPane() {
 // ------------------------------------------------------------------ boot
 
 async function boot() {
-  const m = location.hash.match(/pair=([0-9A-Za-z-]+)/);
-  if (m) {
-    S.pairCode = m[1];
-    history.replaceState(null, "", location.pathname);
+  // Links from the terminal or an invite carry a one-time code in the fragment, never in the query string.
+  for (const key of ["pair", "invite", "setup", "reset"]) {
+    const m = location.hash.match(new RegExp(`${key}=([0-9A-Za-z-]+)`));
+    if (!m) continue;
+    if (key === "pair") S.pairCode = m[1]; else AUTH.codes[key] = m[1];
   }
+  if (location.hash) history.replaceState(null, "", location.pathname);
   if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("sw.js").catch(() => {});
   const me = await fetch("/api/me", { cache: "no-store" }).catch(() => null);
-  if (me && me.ok && !S.pairCode) connect();
-  else if (me && me.ok && S.pairCode) { S.pairCode = null; connect(); }
-  else showPair();
+  if (me && me.ok && !AUTH.codes.invite && !AUTH.codes.reset) { S.pairCode = null; connect(); }
+  else showAuth();
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawers(); });
 }
 

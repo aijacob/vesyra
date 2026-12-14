@@ -16,11 +16,23 @@ Every token metered. Every prompt slimmed. Every risky action approved by you.</
 <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-E83E8C?style=flat-square&labelColor=0F1A2E">
 </p>
 
+<p align="center"><img src="docs/screenshots/dashboard-flight-dark.webp" width="900" alt="VESYRA dashboard in the Flight Deck skin: a thread waiting for approval to run npm test, with the spend dial and token meter on the right"></p>
+
 ---
 
 **V**irtual **E**xecution, **S**ecurity & **Y**ield **R**outing **A**ssistant. The split V in the logo is the idea: two routes, one decision. Every message goes to the agent that will do it well for the fewest tokens.
 
 VESYRA runs the agents already signed in on your machine and puts them behind one fast web app you can open on your laptop or phone. Start a thread at your desk, approve the next step from the couch. What makes it different is that it is built to **spend fewer tokens** and to be **safe to expose to a phone**.
+
+## A look inside
+
+| Switchyard, light | Banknote, light |
+|---|---|
+| <img src="docs/screenshots/dashboard-switchyard-light.webp" alt="Switchyard skin with pill controls, status lamps and segmented bars"> | <img src="docs/screenshots/dashboard-banknote-light.webp" alt="Banknote skin with Bodoni numerals and a guilloche authorisation slip"> |
+| **Sign in** | **Customize** |
+| <img src="docs/screenshots/signin-flight-dark.webp" alt="Sign-in page with a pre-flight checklist over a cockpit photo"> | <img src="docs/screenshots/customize.webp" alt="Customize panel with skin, colour, type and layout options"> |
+| **People and invites** | **On your phone** |
+| <img src="docs/screenshots/people.webp" alt="People settings with invite codes, roles and open invites"> | <p align="center"><img src="docs/screenshots/phone.webp" width="300" alt="Phone view with an approval card at the top"></p> |
 
 ## Why VESYRA
 

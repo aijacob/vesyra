@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Mac tests are started by hand, before a release. GitHub often has no Mac machine free and cancels
+  # the job after 15 minutes, which marks good commits as failed.
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -10,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
         node: [20, 22]
     runs-on: ${{ matrix.os }}
     steps:

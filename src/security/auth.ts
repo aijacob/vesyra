@@ -114,6 +114,7 @@ export class DeviceStore {
 
   /** Revoke every session of an account, optionally keeping one. Returns the revoked ids. */
   revokeUser(userId: string, keepId?: string): string[] {
+    this.dropPairings(userId);
     const gone = this.devices.filter((d) => d.userId === userId && d.id !== keepId).map((d) => d.id);
     if (gone.length) {
       this.devices = this.devices.filter((d) => !gone.includes(d.id));
@@ -122,7 +123,13 @@ export class DeviceStore {
     return gone;
   }
 
+  /** Codes an account made but nobody used yet carry its old access, so they go when that changes. */
+  private dropPairings(userId: string): void {
+    this.pairings = this.pairings.filter((p) => p.userId !== userId);
+  }
+
   setUserScope(userId: string, scope: Scope): void {
+    this.dropPairings(userId);
     let changed = false;
     for (const d of this.devices) if (d.userId === userId && d.scope !== scope) { d.scope = scope; changed = true; }
     if (changed) this.save();

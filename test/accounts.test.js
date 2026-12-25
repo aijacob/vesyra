@@ -164,7 +164,15 @@ test("invites, roles, scopes and people management", async () => {
   // Only the owner can make admins; role changes reach live sessions.
   const all = await owner.req("people.list");
   const saraId = all.users.find((u) => u.username === "sara").id;
+  await member.req("engine.ready", { model: "Qwen3.5-4B-q4f16_1-MLC", contextTokens: 4096 });
+  assert.equal((await owner.req("engine.hosts")).length, 1);
+  const early = await member.req("devices.pair", { scope: "full" });
   await owner.req("people.role", { id: saraId, role: "viewer" });
+  // Someone who may only watch can't answer for the model: the host sees prompts and writes the replies.
+  assert.equal((await owner.req("engine.hosts")).length, 0, "a new viewer stops hosting the browser model");
+  await assert.rejects(member.req("engine.ready", { model: "Qwen3.5-4B-q4f16_1-MLC", contextTokens: 4096 }), /limited|only view/);
+  await assert.rejects(approver.req("engine.ready", { model: "Qwen3.5-4B-q4f16_1-MLC", contextTokens: 4096 }), /limited|only view/);
+  assert.equal((await post("/api/pair", { code: early.code, name: "old code" })).status, 401, "a code made with the old role is gone");
   const devsAfter = await owner.req("devices.list");
   assert.ok(devsAfter.filter((d) => d.account === "sara").every((d) => d.scope === "read"));
   await assert.rejects(owner.req("people.role", { id: all.users.find((u) => u.role === "owner").id, role: "member" }), /own role|owner/);

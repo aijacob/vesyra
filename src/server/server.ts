@@ -583,7 +583,7 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
       switch (m.t) {
         case "hello": need("read"); return void (await hello(c));
         case "engine.ready": {
-          need("read");
+          need("write"); // the host sees prompts and writes the answers
           if (!cfg.providers.browser.enabled) throw new Error("The browser model is turned off in config.");
           const model = str(m.model, 120) ?? "";
           if (!BROWSER_MODELS.some((x) => x.id === model) && !/^[A-Za-z0-9._\-]{3,120}$/.test(model)) throw new Error("Bad model id.");
@@ -703,6 +703,7 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
           if (tgt?.userId) throw new Error("This device belongs to an account. Change the account's role instead.");
           if (String(m.id) === c.device.id && m.scope !== "full") throw new Error("You can't lower your own access from this device.");
           const done = devices.setScope(String(m.id ?? ""), m.scope as Scope);
+          for (const cc of conns) if (!can(cc.device, "write")) hub.unregister(cc.id);
           audit.record("device.scope", actor, { deviceId: m.id, scope: m.scope });
           return void ok(done);
         }
@@ -803,7 +804,11 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
           needManager();
           const pub = accounts.setRole(user ?? "cli", String(m.id ?? ""), String(m.role ?? "") as Role);
           devices.setUserScope(pub.id, scopeFor(pub.role));
-          for (const cc of conns) if (cc.device.userId === pub.id) void hello(cc);
+          for (const cc of conns) {
+            if (cc.device.userId !== pub.id) continue;
+            if (!can(cc.device, "write")) hub.unregister(cc.id);
+            void hello(cc);
+          }
           audit.record("account.role", actor, { username: pub.username, role: pub.role });
           return void ok(pub);
         }

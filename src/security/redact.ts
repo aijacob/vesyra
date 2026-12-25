@@ -25,7 +25,7 @@ const PATTERNS: Pattern[] = [
   { name: "npm", re: /\bnpm_[A-Za-z0-9]{36}\b/g },
   { name: "huggingface", re: /\bhf_[A-Za-z0-9]{34,}\b/g },
   { name: "jwt", re: /\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}/g },
-  { name: "url-credentials", re: /\b([a-z][a-z0-9+.\-]*:\/\/[^\s:/@]+:)([^\s@/]{3,})(@)/gi, group: 2 },
+  { name: "url-credentials", re: /\b([a-z][a-z0-9+.\-]{0,40}:\/\/[^\s:/@]+:)([^\s@/]{3,})(@)/gi, group: 2 },
   {
     name: "assignment",
     re: /\b((?:[A-Z0-9_]*?(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|PRIVATE_KEY|CLIENT_SECRET|AUTH))\s*[:=]\s*["']?)([^\s"'`]{8,})/gi,

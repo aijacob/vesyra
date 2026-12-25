@@ -186,3 +186,11 @@ test("estimator is sane", () => {
   const n = estimateTokens("The quick brown fox jumps over the lazy dog.");
   assert.ok(n >= 9 && n <= 14, String(n));
 });
+
+test("redact: passwords in addresses go, and one endless word is quick", () => {
+  const url = "postgres://" + "app:" + "hunter2pass" + "@db/x";
+  assert.ok(!redact(url).text.includes("hunter2pass"));
+  const t = Date.now();
+  redact("a-".repeat(100_000));
+  assert.ok(Date.now() - t < 5_000);
+});

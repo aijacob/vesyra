@@ -129,9 +129,21 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
     const out: Record<string, string> = {};
     for (const part of (req.headers.cookie || "").split(";")) {
       const i = part.indexOf("=");
-      if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+      if (i < 1) continue;
+      const raw = part.slice(i + 1).trim();
+      try { out[part.slice(0, i).trim()] = decodeURIComponent(raw); } catch { /* not one of ours */ }
     }
     return out;
+  }
+
+  /** The request target is whatever the client typed. Anything that isn't a plain path is refused, never thrown. */
+  function parseTarget(req: IncomingMessage): URL | null {
+    if (!/^\/(?!\/)/.test(req.url ?? "")) return null;
+    try {
+      return new URL(req.url as string, `${scheme}://localhost`);
+    } catch {
+      return null;
+    }
   }
 
   function cspFor(req: IncomingMessage): string {
@@ -244,7 +256,12 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
       res.end("Unknown host. Add it to allowedHosts in ~/.vesyra/config.json if this is intentional.");
       return;
     }
-    const url = new URL(req.url || "/", `${scheme}://localhost`);
+    const url = parseTarget(req);
+    if (!url) {
+      res.writeHead(400, { "Content-Type": "text/plain" });
+      res.end("Bad request");
+      return;
+    }
     const p = url.pathname;
 
     if (p.startsWith("/api/")) {
@@ -809,19 +826,27 @@ export async function startServer(cfg: Config, opts: { open?: boolean } = {}): P
 
   // ------------------------------------------------------------ listen
 
+  // A rejected promise here would end the process, and every agent it is running with it.
+  const onRequest = (req: IncomingMessage, res: ServerResponse): void => {
+    handle(req, res).catch((e: unknown) => {
+      console.error("request failed:", (e as Error)?.message ?? e);
+      if (!res.headersSent) res.writeHead(500, { "Content-Type": "text/plain" });
+      res.end();
+    });
+  };
+
   let server: Server;
   if (tlsOn) {
     const t = await loadTls(cfg.tls.certFile, cfg.tls.keyFile);
-    server = createHttps({ cert: t.cert, key: t.key }, (req, res) => void handle(req, res));
+    server = createHttps({ cert: t.cert, key: t.key }, onRequest);
   } else {
-    server = createHttp((req, res) => void handle(req, res));
+    server = createHttp(onRequest);
   }
   server.headersTimeout = 20_000;
   server.requestTimeout = 60_000;
 
   server.on("upgrade", (req, socket, head) => {
-    const url = new URL(req.url || "/", "http://x");
-    if (url.pathname !== "/ws" || !hostOk(req.headers.host) || !originOk(req)) {
+    if (parseTarget(req)?.pathname !== "/ws" || !hostOk(req.headers.host) || !originOk(req)) {
       socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
       socket.destroy();
       return;

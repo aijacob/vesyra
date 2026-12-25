@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { connect } from "node:net";
 import WebSocket from "ws";
 
 process.env.VESYRA_HOME = mkdtempSync(join(tmpdir(), "vesyra-e2e-"));
@@ -230,4 +231,20 @@ test("brute force: repeated bad codes lock the caller out, even with a valid cod
   }
   assert.ok(blocked, "repeated failures lock out the IP");
   await assert.rejects(pairDirect("full"), /Too many/);
+});
+
+test("malformed requests are refused and never stop the server", async () => {
+  const { host, port } = new URL(base);
+  const raw = (target, ...headers) => new Promise((resolve) => {
+    let out = "";
+    const s = connect(Number(port), "127.0.0.1", () => s.write([`GET ${target} HTTP/1.1`, `Host: ${host}`, ...headers, "", ""].join("\r\n")));
+    s.on("data", (d) => { out += d; s.end(); });
+    s.on("error", () => {});
+    s.on("close", () => resolve(out.split("\r\n")[0]));
+  });
+  const upgrade = ["Connection: Upgrade", "Upgrade: websocket", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="];
+  assert.match(await raw("//", "Connection: close"), / 400 /);
+  assert.match(await raw("//", ...upgrade), / 403 /);
+  assert.match(await raw("/ws", ...upgrade, `Origin: ${origin}`, `Cookie: vesyra_${port}=%E0%A4%A`), / 401 /);
+  assert.equal((await fetch(`${base}/api/health`)).status, 200);
 });

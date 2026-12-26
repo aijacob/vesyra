@@ -1,6 +1,6 @@
 {
   "name": "vesyra",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "The frugal, secure control plane for coding agents. Drive Claude Code, Codex, local and in-browser models and any ACP agent from desktop or phone, with live token metering, prompt slimming, auto-switching, a memory cache and phone approvals.",
   "type": "module",
   "bin": {

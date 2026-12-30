@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -193,4 +194,15 @@ test("redact: passwords in addresses go, and one endless word is quick", () => {
   const t = Date.now();
   redact("a-".repeat(100_000));
   assert.ok(Date.now() - t < 5_000);
+});
+
+test("cli: a mistyped option stops with an error instead of starting the server", () => {
+  const cli = (...args) => spawnSync(process.execPath, [join(import.meta.dirname, "../dist/cli.js"), ...args], { encoding: "utf8", timeout: 15000 });
+  for (const args of [["--lan", "--tsl"], ["start", "--prot", "5000"], ["-p", "5000"]]) {
+    const r = cli(...args);
+    assert.equal(r.status, 1, args.join(" "));
+    assert.match(r.stderr, /unknown option --?(tsl|prot|p)\b/);
+  }
+  assert.match(cli("-h").stdout, /Usage/);
+  assert.match(cli("-v").stdout, /^\d+\.\d+\.\d+/);
 });

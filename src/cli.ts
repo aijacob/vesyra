@@ -13,10 +13,15 @@ import type { Device } from "./security/auth.js";
 const argv = process.argv.slice(2);
 const cmd = argv[0] && !argv[0].startsWith("-") ? argv[0] : "start";
 const flags = new Map<string, string | true>();
+const KNOWN = ["port", "host", "lan", "tls", "open", "demo", "scope", "label", "role", "days", "all", "n", "help", "version"];
+const unknown: string[] = [];
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i]!;
+  if (a === "-h" || a === "-v") flags.set(a === "-h" ? "help" : "version", true);
+  else if (/^-[a-z]/i.test(a)) unknown.push(a);
   if (!a.startsWith("--")) continue;
   const [k, v] = a.slice(2).split("=", 2);
+  if (!KNOWN.includes(k!)) unknown.push(`--${k}`);
   if (v !== undefined) flags.set(k!, v);
   else if (argv[i + 1] && !argv[i + 1]!.startsWith("-")) flags.set(k!, argv[++i]!);
   else flags.set(k!, true);
@@ -273,6 +278,8 @@ function audit(): void {
 async function main(): Promise<void> {
   if (flags.has("version") || cmd === "version") return console.log(VERSION);
   if (flags.has("help") || cmd === "help") return help();
+  // A typo must not start the server with other settings than asked for, such as --lan without --tls.
+  if (unknown.length) throw new Error(`unknown option ${unknown.join(", ")}. Run: vesyra --help`);
   switch (cmd) {
     case "start": return start();
     case "pair": return pair();
